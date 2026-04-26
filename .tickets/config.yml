@@ -1,0 +1,71 @@
+project:
+  name: cctiketsys
+  repo: druta/cctiketsys
+
+team:
+  - tushar
+
+components:
+  - Frontend
+  - Backend
+  - API
+  - Auth
+  - Database
+  - Infra
+  - Mobile
+  - Docs
+  - CLI
+  - Other
+
+labels:
+  - regression
+  - performance
+  - security
+  - mobile
+  - data-loss
+  - flaky-test
+  - ux
+  - good-first-issue
+  - needs-repro
+
+environments:
+  - Production
+  - Staging
+  - Dev
+  - Local
+
+severities:
+  - Blocker
+  - Critical
+  - Major
+  - Minor
+  - Trivial
+
+priorities:
+  - P0
+  - P1
+  - P2
+  - P3
+
+types:
+  - Bug
+  - Regression
+  - Security
+  - Performance
+  - UX
+  - Build
+  - Feature
+  - Task
+
+statuses:
+  - open
+  - in-progress
+  - review
+  - closed
+  - wontfix
+
+defaults:
+  severity: Major
+  priority: P2
+  environment: Dev
+  type: Bug
