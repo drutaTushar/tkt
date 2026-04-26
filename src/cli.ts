@@ -7,6 +7,7 @@ import { cmdShow, cmdQuery } from "./commands/show";
 import { cmdUpdate, cmdComment } from "./commands/update";
 import { cmdSync } from "./commands/sync";
 import { cmdReport } from "./commands/report";
+import { cmdSchema } from "./commands/schema";
 
 const [, , cmd, ...args] = process.argv;
 
@@ -28,6 +29,7 @@ Commands:
   config get <field> [--yad]    Print config values
   config validate               Check all tickets against config
   config dump                   Dump full config as JSON
+  schema                        Print DB schema + valid values (for AI agents)
 `;
 
 switch (cmd) {
@@ -41,5 +43,6 @@ switch (cmd) {
   case "query":   cmdQuery(args); break;
   case "report":  cmdReport(args); break;
   case "config":  cmdConfig(args); break;
+  case "schema":  cmdSchema(); break;
   default:        console.log(HELP); break;
 }

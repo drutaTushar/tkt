@@ -16,12 +16,15 @@ Tickets live in `.tickets/` as markdown files with YAML frontmatter. They are co
 | List open tickets | `./bin/tkt list --status open` |
 | List critical | `./bin/tkt list --status open --severity Critical` |
 | SQL query | `./bin/tkt query "SELECT ..."` |
-| File a bug (GUI) | `/bug` skill or `./bug-yad.sh` |
+| File a bug (GUI) | `/bug` skill |
 | File a bug (flags) | `./bin/tkt new bug --title "..." --severity Major --component Auth` |
 | Update a ticket | `./bin/tkt update BUG-0001 --status closed` |
 | Add a comment | `./bin/tkt comment BUG-0001 "text"` |
 | Rebuild DB | `./bin/tkt sync` |
 | Summary report | `./bin/tkt report --template summary` |
+| Weekly report | `./bin/tkt report --template weekly` |
+| Component report | `./bin/tkt report --template component --component Auth` |
+| DB schema | `./bin/tkt schema` |
 | Validate tickets | `./bin/tkt config validate` |
 
 ### When to proactively suggest filing a ticket
@@ -39,6 +42,14 @@ git commit -m "ticket: add <ID> — <title>"
 git add .tickets/<ID>.md
 git commit -m "ticket: close <ID>"
 ```
+
+### DB schema
+Run `./bin/tkt schema` to get the full table schema with valid enum values for each column. Always do this before writing a query — valid values for status, severity, component etc. are project-specific and come from `.tickets/config.yml`.
+
+### Report templates
+Templates live in `.tickets/templates/` as paired `.sql` + `.md` files. The SQL file uses `-- @section: name` to define named result sets. The MD file uses `{{name}}` to inject them as markdown tables. Built-in variables: `{{date}}`, `{{project.name}}`, `{{project.repo}}`. Any `--flag value` passed to `tkt report` is also available as `{{flag}}` in both files.
+
+To create a custom report: add `mytpl.sql` and `mytpl.md` to `.tickets/templates/`, then run `./bin/tkt report --template mytpl`.
 
 ### DB is a cache
 If `tickets.db` is missing, run `./bin/tkt sync` to rebuild from markdown files. The `.md` files are always the source of truth.

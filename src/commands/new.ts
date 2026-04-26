@@ -73,7 +73,6 @@ async function runYad(type: string, cfg: any): Promise<Record<string, string>> {
   const types = toYadList(cfg.types, capitalize(type));
   const environments = toYadList(cfg.environments, cfg.defaults.environment);
   const dateStr = new Date().toISOString().slice(0, 10);
-
   const DESC_DEFAULT = "## Steps to reproduce\n1.\n\n## Expected\n\n## Actual\n";
 
   const result = spawnSync(
@@ -85,23 +84,23 @@ async function runYad(type: string, cfg: any): Promise<Record<string, string>> {
       "--width=640", "--height=760",
       "--quoted-output",
       "--separator= ",
-      `--date-format=%Y-%m-%d`,
-      `--field=Title`, "",
-      `--field=Reporter`, process.env.USER ?? "",
-      `--field=Component:CB`, components,
-      `--field=Severity:CB`, severities,
-      `--field=Priority:CB`, priorities,
-      `--field=Type:CB`, types,
-      `--field=Environment:CB`, environments,
-      `--field=Affected version`, "",
-      `--field=Date observed:DT`, dateStr,
-      `--field=Assignee`, "",
-      `--field=Labels (comma-separated)`, "",
-      `--field=Reproducible:CHK`, "TRUE",
-      `--field=Repro rate %:NUM`, "100!0..100!5",
-      `--field=Screenshot:FL`, "",
-      `--field=Log file:FL`, "",
-      `--field=Description:TXT`, DESC_DEFAULT,
+      "--date-format=%Y-%m-%d",
+      "--field=Title", "",
+      "--field=Reporter", process.env.USER ?? "",
+      "--field=Component:CB", components,
+      "--field=Severity:CB", severities,
+      "--field=Priority:CB", priorities,
+      "--field=Type:CB", types,
+      "--field=Environment:CB", environments,
+      "--field=Affected version", "",
+      "--field=Date observed:DT", dateStr,
+      "--field=Assignee", "",
+      "--field=Labels (comma-separated)", "",
+      "--field=Reproducible:CHK", "TRUE",
+      "--field=Repro rate %:NUM", "100!0..100!5",
+      "--field=Screenshot:FL", "",
+      "--field=Log file:FL", "",
+      "--field=Description:TXT", DESC_DEFAULT,
     ],
     { encoding: "utf8" }
   );
@@ -111,9 +110,11 @@ async function runYad(type: string, cfg: any): Promise<Record<string, string>> {
     process.exit(1);
   }
 
-  const evalResult = spawnSync("bash", ["-c", `eval "set -- ${result.stdout.trim()}"; echo "$1|$2|$3|$4|$5|$6|$7|$8|$9|${10}|${11}|${12}|${13}|${14}|${15}|${16}"`], {
-    encoding: "utf8",
-  });
+  const evalResult = spawnSync(
+    "bash",
+    ["-c", `eval "set -- ${result.stdout.trim()}"; echo "$1|$2|$3|$4|$5|$6|$7|$8|$9|\${10}|\${11}|\${12}|\${13}|\${14}|\${15}|\${16}"`],
+    { encoding: "utf8" }
+  );
 
   const parts = evalResult.stdout.trim().split("|");
   return {

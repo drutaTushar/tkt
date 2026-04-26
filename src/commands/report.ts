@@ -1,4 +1,5 @@
 import { join } from "path";
+import { existsSync, readFileSync, readdirSync } from "fs";
 import { findRoot, loadConfig } from "../config";
 import { openDb } from "../db";
 
@@ -8,72 +9,77 @@ export function cmdReport(args: string[]) {
   const root = findRoot();
   const cfg = loadConfig(root);
   const db = openDb(join(root, ".tickets"));
+  const templatesDir = join(root, ".tickets", "templates");
   const now = new Date();
 
-  if (template === "summary") reportSummary(db, cfg, now);
-  else if (template === "weekly") reportWeekly(db, cfg, now);
-  else if (template === "component") reportByComponent(db, cfg, flags["--component"] ?? "");
-  else { console.error(`Unknown template: ${template}. Available: summary, weekly, component`); process.exit(1); }
-}
+  const sqlFile = join(templatesDir, `${template}.sql`);
+  const mdFile = join(templatesDir, `${template}.md`);
 
-function reportSummary(db: any, cfg: any, now: Date) {
-  const total = (db.query("SELECT COUNT(*) as n FROM tickets").get() as any).n;
-  const open = (db.query("SELECT COUNT(*) as n FROM tickets WHERE status='open'").get() as any).n;
-  const inProgress = (db.query("SELECT COUNT(*) as n FROM tickets WHERE status='in-progress'").get() as any).n;
-  const closed = (db.query("SELECT COUNT(*) as n FROM tickets WHERE status='closed'").get() as any).n;
-
-  const critical = db.query("SELECT id,title,component,assignee FROM tickets WHERE status='open' AND (severity='Blocker' OR severity='Critical') ORDER BY priority").all() as any[];
-
-  console.log(`# ${cfg.project.name} — Ticket Summary`);
-  console.log(`\n_Generated ${now.toISOString().slice(0, 10)}_\n`);
-  console.log(`## Status\n`);
-  console.log(`| Status | Count |`);
-  console.log(`|---|---|`);
-  console.log(`| Open | ${open} |`);
-  console.log(`| In Progress | ${inProgress} |`);
-  console.log(`| Closed | ${closed} |`);
-  console.log(`| **Total** | **${total}** |`);
-
-  if (critical.length > 0) {
-    console.log(`\n## Critical / Blocker (open)\n`);
-    critical.forEach((r) => console.log(`- **${r.id}** ${r.title} [${r.component}] ${r.assignee ? `→ ${r.assignee}` : "(unassigned)"}`));
+  if (!existsSync(sqlFile) || !existsSync(mdFile)) {
+    const available = readdirSync(templatesDir)
+      .filter((f) => f.endsWith(".sql"))
+      .map((f) => f.replace(".sql", ""));
+    console.error(`Template "${template}" not found. Available: ${available.join(", ")}`);
+    process.exit(1);
   }
+
+  const sqlRaw = readFileSync(sqlFile, "utf8");
+  const mdTemplate = readFileSync(mdFile, "utf8");
+
+  // Parse named sections: -- @section: name\n<sql>
+  const sections = parseSections(sqlRaw);
+
+  // Built-in variables always available
+  const vars: Record<string, string> = {
+    date: now.toISOString().slice(0, 10),
+    "project.name": cfg.project.name,
+    "project.repo": cfg.project.repo,
+    ...Object.fromEntries(Object.entries(flags).map(([k, v]) => [k.replace(/^--/, ""), v ?? ""])),
+  };
+
+  // Run each section's SQL and render results
+  for (const [name, sql] of Object.entries(sections)) {
+    const resolvedSql = interpolate(sql, vars);
+    try {
+      const rows = db.query(resolvedSql).all() as any[];
+      vars[name] = rows.length === 0 ? "_None_" : renderTable(rows);
+    } catch (e: any) {
+      console.error(`SQL error in section "${name}": ${e.message}`);
+      process.exit(1);
+    }
+  }
+
+  console.log(interpolate(mdTemplate, vars));
 }
 
-function reportWeekly(db: any, cfg: any, now: Date) {
-  const weekAgo = new Date(now.getTime() - 7 * 86400000).toISOString();
-  const opened = db.query("SELECT id,title,severity,component FROM tickets WHERE created_at >= ? ORDER BY severity").all(weekAgo) as any[];
-  const closed = db.query("SELECT id,title,component FROM tickets WHERE status='closed' AND updated_at >= ?").all(weekAgo) as any[];
+function parseSections(sql: string): Record<string, string> {
+  const sections: Record<string, string> = {};
+  const parts = sql.split(/^--\s*@section:\s*/m);
 
-  const weekNum = getWeekNumber(now);
-  console.log(`# ${cfg.project.name} — Week ${weekNum} Ticket Report\n`);
-  console.log(`_${now.toISOString().slice(0, 10)}_\n`);
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const newline = trimmed.indexOf("\n");
+    if (newline === -1) continue;
+    const name = trimmed.slice(0, newline).trim();
+    const body = trimmed.slice(newline + 1).trim();
+    if (name && body) sections[name] = body;
+  }
 
-  console.log(`## Opened this week (${opened.length})\n`);
-  if (opened.length === 0) console.log("_None_");
-  opened.forEach((r) => console.log(`- **${r.id}** ${r.title} [${r.severity}] [${r.component}]`));
-
-  console.log(`\n## Closed this week (${closed.length})\n`);
-  if (closed.length === 0) console.log("_None_");
-  closed.forEach((r) => console.log(`- **${r.id}** ${r.title} [${r.component}]`));
+  return sections;
 }
 
-function reportByComponent(db: any, cfg: any, component: string) {
-  const where = component ? "WHERE component = ?" : "";
-  const params = component ? [component] : [];
-  const rows = db.query(`SELECT id,title,status,severity,priority,assignee FROM tickets ${where} ORDER BY priority,severity`).all(...params) as any[];
-  const title = component ? `Component: ${component}` : "All Components";
-
-  console.log(`# ${cfg.project.name} — ${title}\n`);
-  rows.forEach((r) => {
-    const assignee = r.assignee ? ` → ${r.assignee}` : "";
-    console.log(`- [${r.status}] **${r.id}** ${r.title} (${r.severity}/${r.priority})${assignee}`);
-  });
+function interpolate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{\{([^}]+)\}\}/g, (_, key) => vars[key.trim()] ?? `{{${key}}}`);
 }
 
-function getWeekNumber(d: Date): number {
-  const start = new Date(d.getFullYear(), 0, 1);
-  return Math.ceil(((d.getTime() - start.getTime()) / 86400000 + start.getDay() + 1) / 7);
+function renderTable(rows: any[]): string {
+  if (rows.length === 0) return "_None_";
+  const keys = Object.keys(rows[0]);
+  const header = `| ${keys.join(" | ")} |`;
+  const divider = `| ${keys.map(() => "---").join(" | ")} |`;
+  const body = rows.map((r) => `| ${keys.map((k) => String(r[k] ?? "")).join(" | ")} |`).join("\n");
+  return [header, divider, body].join("\n");
 }
 
 function parseFlags(args: string[]): Record<string, string | undefined> {

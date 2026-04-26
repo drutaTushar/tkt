@@ -14,9 +14,15 @@ Query, update, comment on, and report project tickets stored in `.tickets/`.
 - **Valid values** for status, severity, priority, component, type, environment: read `.tickets/config.yml`
 
 ## Reports
-- `./bin/tkt report --template summary` — overall status with critical issues
-- `./bin/tkt report --template weekly` — opened and closed in the last 7 days
-- `./bin/tkt report --template component --component Auth` — one component
+Reports use paired `.sql` + `.md` files in `.tickets/templates/`. Built-in templates:
+- `./bin/tkt report --template summary` — status counts, critical issues, breakdown by component, unassigned
+- `./bin/tkt report --template weekly` — opened and closed in last 7 days
+- `./bin/tkt report --template component --component Auth` — all tickets in one component
+
+To write a custom report: create `.tickets/templates/<name>.sql` (with `-- @section: name` blocks) and `.tickets/templates/<name>.md` (with `{{name}}` placeholders), then run `tkt report --template <name>`.
+
+## DB schema
+Before writing any SQL query, run `./bin/tkt schema` to get the full table schema with valid enum values. This is essential — valid values for component, severity, status etc. are project-specific.
 
 ## Syncing
 If tickets.db is missing or stale: `./bin/tkt sync`
