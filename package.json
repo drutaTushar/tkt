@@ -5,7 +5,8 @@
   "private": true,
   "scripts": {
     "build": "bun build src/cli.ts --compile --outfile bin/tkt",
-    "dev": "bun run src/cli.ts"
+    "dev": "bun run src/cli.ts",
+    "installer": "bash build-installer.sh"
   },
   "devDependencies": {
     "@types/bun": "latest"
