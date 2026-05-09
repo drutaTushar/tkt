@@ -1,7 +1,7 @@
 import { writeFileSync, mkdirSync } from "fs";
 import { join } from "path";
 import { findRoot, loadConfig, toYadList } from "../config";
-import { nextId } from "../counter";
+import { generateId } from "../id";
 import { serialize } from "../markdown";
 import { openDb, upsertTicket } from "../db";
 import type { Ticket } from "../schema";
@@ -29,7 +29,7 @@ export async function cmdNew(args: string[]) {
   }
 
   const now = new Date().toISOString();
-  const id = nextId(ticketsDir, typeArg);
+  const { id, shard } = generateId();
 
   const ticket: Ticket = {
     id,
@@ -55,11 +55,13 @@ export async function cmdNew(args: string[]) {
     comments: [],
   };
 
-  const filePath = join(ticketsDir, `${id}.md`);
+  const shardDir = join(ticketsDir, shard);
+  mkdirSync(shardDir, { recursive: true });
+  const filePath = join(shardDir, `${id}.md`);
   writeFileSync(filePath, serialize(ticket));
 
   const db = openDb(ticketsDir);
-  upsertTicket(db, ticket);
+  upsertTicket(db, ticket, filePath);
 
   console.log(`Created ${id}: ${filePath}`);
 }
@@ -110,20 +112,37 @@ async function runYad(type: string, cfg: any): Promise<Record<string, string>> {
     process.exit(1);
   }
 
+  // Write description (field 16, multiline TXT) to a temp file to avoid:
+  //   - pipe-separator ambiguity if description contains |
+  //   - literal \n from yad's single-quote escaping of newlines
+  const { mkdtempSync, readFileSync: rfs, rmSync } = require("fs");
+  const { tmpdir } = require("os");
+  const tmp = mkdtempSync(`${tmpdir()}/tkt-`);
+  const descFile = `${tmp}/desc`;
+
   const evalResult = spawnSync(
     "bash",
-    ["-c", `eval "set -- ${result.stdout.trim()}"; echo "$1|$2|$3|$4|$5|$6|$7|$8|$9|\${10}|\${11}|\${12}|\${13}|\${14}|\${15}|\${16}"`],
+    ["-c", [
+      `eval "set -- ${result.stdout.trim()}"`,
+      // fields 1-15 pipe-separated (safe — none are multiline)
+      `echo "$1|$2|$3|$4|$5|$6|$7|$8|$9|\${10}|\${11}|\${12}|\${13}|\${14}|\${15}"`,
+      // field 16 (description) written to file; %b interprets \n \t etc from yad's quoting
+      `printf '%b' "\${16}" > ${descFile}`,
+    ].join("; ")],
     { encoding: "utf8" }
   );
 
   const parts = evalResult.stdout.trim().split("|");
+  const description = rfs(descFile, "utf8");
+  rmSync(tmp, { recursive: true });
+
   return {
     title: parts[0], reporter: parts[1], component: parts[2],
     severity: parts[3], priority: parts[4], type: parts[5],
     environment: parts[6], affected_version: parts[7], date_observed: parts[8],
     assignee: parts[9], labels: parts[10],
     reproducible: parts[11], repro_rate: parts[12],
-    screenshot: parts[13], logfile: parts[14], description: parts[15],
+    screenshot: parts[13], logfile: parts[14], description,
   };
 }
 

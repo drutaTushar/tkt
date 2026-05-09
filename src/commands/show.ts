@@ -1,6 +1,7 @@
-import { readFileSync, existsSync } from "fs";
+import { readFileSync } from "fs";
 import { join } from "path";
 import { findRoot } from "../config";
+import { findTicketFile } from "../id";
 import { openDb } from "../db";
 
 export function cmdShow(args: string[]) {
@@ -8,10 +9,9 @@ export function cmdShow(args: string[]) {
   if (!id) { console.error("Usage: tkt show <ID>"); process.exit(1); }
 
   const root = findRoot();
-  const ticketsDir = join(root, ".tickets");
-  const filePath = join(ticketsDir, `${id.toUpperCase()}.md`);
+  const filePath = findTicketFile(join(root, ".tickets"), id);
 
-  if (!existsSync(filePath)) {
+  if (!filePath) {
     console.error(`Ticket ${id} not found.`);
     process.exit(1);
   }

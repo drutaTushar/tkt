@@ -43,7 +43,7 @@ export function cmdList(args: string[]) {
     return;
   }
 
-  const colW = { id: 10, title: 40, type: 10, status: 12, sev: 9, pri: 4, comp: 12, assignee: 12 };
+  const colW = { id: 15, title: 38, type: 10, status: 12, sev: 9, pri: 4, comp: 12, assignee: 12 };
   const hr = "-".repeat(Object.values(colW).reduce((a, b) => a + b + 2, 0));
 
   console.log(

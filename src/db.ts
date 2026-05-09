@@ -8,6 +8,7 @@ export function openDb(ticketsDir: string): Database {
   db.exec(`
     CREATE TABLE IF NOT EXISTS tickets (
       id TEXT PRIMARY KEY,
+      file_path TEXT,
       title TEXT,
       type TEXT,
       status TEXT,
@@ -40,15 +41,15 @@ export function openDb(ticketsDir: string): Database {
   return db;
 }
 
-export function upsertTicket(db: Database, t: Ticket): void {
+export function upsertTicket(db: Database, t: Ticket, filePath = ""): void {
   db.run(
     `INSERT OR REPLACE INTO tickets
-      (id,title,type,status,severity,priority,component,labels,reporter,assignee,
+      (id,file_path,title,type,status,severity,priority,component,labels,reporter,assignee,
        reproducible,repro_rate,environment,affected_version,date_observed,
        screenshot,logfile,description,created_at,updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
-      t.id, t.title, t.type, t.status, t.severity, t.priority, t.component,
+      t.id, filePath, t.title, t.type, t.status, t.severity, t.priority, t.component,
       t.labels.join(","), t.reporter, t.assignee,
       t.reproducible ? 1 : 0, t.repro_rate, t.environment, t.affected_version,
       t.date_observed, t.screenshot, t.logfile, t.description,

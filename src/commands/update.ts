@@ -1,21 +1,22 @@
-import { readFileSync, writeFileSync, existsSync } from "fs";
+import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { findRoot, loadConfig } from "../config";
 import { parse, serialize } from "../markdown";
+import { findTicketFile } from "../id";
 import { openDb, upsertTicket } from "../db";
 
 const MUTABLE_FIELDS = ["status", "severity", "priority", "component", "assignee", "affected_version", "environment", "title", "type"];
 
 export function cmdUpdate(args: string[]) {
-  const id = args[0]?.toUpperCase();
+  const id = args[0];
   if (!id) { console.error("Usage: tkt update <ID> --field value ..."); process.exit(1); }
 
   const root = findRoot();
   const cfg = loadConfig(root);
   const ticketsDir = join(root, ".tickets");
-  const filePath = join(ticketsDir, `${id}.md`);
+  const filePath = findTicketFile(ticketsDir, id);
 
-  if (!existsSync(filePath)) { console.error(`Ticket ${id} not found.`); process.exit(1); }
+  if (!filePath) { console.error(`Ticket ${id} not found.`); process.exit(1); }
 
   const ticket = parse(readFileSync(filePath, "utf8"));
   const flags = parseFlags(args.slice(1));
@@ -37,21 +38,21 @@ export function cmdUpdate(args: string[]) {
   writeFileSync(filePath, serialize(ticket));
 
   const db = openDb(ticketsDir);
-  upsertTicket(db, ticket);
+  upsertTicket(db, ticket, filePath);
 
   console.log(`Updated ${id}`);
 }
 
 export function cmdComment(args: string[]) {
-  const id = args[0]?.toUpperCase();
+  const id = args[0];
   const body = args.slice(1).join(" ");
   if (!id || !body) { console.error("Usage: tkt comment <ID> <text>"); process.exit(1); }
 
   const root = findRoot();
   const ticketsDir = join(root, ".tickets");
-  const filePath = join(ticketsDir, `${id}.md`);
+  const filePath = findTicketFile(ticketsDir, id);
 
-  if (!existsSync(filePath)) { console.error(`Ticket ${id} not found.`); process.exit(1); }
+  if (!filePath) { console.error(`Ticket ${id} not found.`); process.exit(1); }
 
   const ticket = parse(readFileSync(filePath, "utf8"));
   const now = new Date().toISOString();
@@ -66,7 +67,7 @@ export function cmdComment(args: string[]) {
   writeFileSync(filePath, serialize(ticket));
 
   const db = openDb(ticketsDir);
-  upsertTicket(db, ticket);
+  upsertTicket(db, ticket, filePath);
 
   console.log(`Comment added to ${id}`);
 }
