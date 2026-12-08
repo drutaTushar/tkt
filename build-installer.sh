@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUN="${BUN_PATH:-$HOME/.local/share/reflex/bun/bin/bun}"
-OUT="$SCRIPT_DIR/tkt-installer.zip"
+OUT="${OUT:-$SCRIPT_DIR/tkt-installer.zip}"
 
 cd "$SCRIPT_DIR"
 

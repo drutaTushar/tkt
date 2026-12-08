@@ -1,299 +1,191 @@
 # tkt — Developer Guide
 
-This document covers the architecture, design principles, and extension points for developers who want to understand, modify, or build on `tkt`.
+How tkt v2 is built, and how to change it. Read the [user guide](user-guide.md) first. The reasoning behind the design is in [`ledger-design.md`](ledger-design.md) and [`tkt-v2-spec.md`](tkt-v2-spec.md); the promises made to agent factories are in [`factory-contract.md`](factory-contract.md); everything tkt does not do is in [`limitations.md`](limitations.md).
 
 ---
 
-## Core principles
+## 1. Principles
 
-**1. Markdown files are the database.**
-Every ticket is a `.md` file with YAML frontmatter committed to git. SQLite exists only as a query index. If the database is deleted, `tkt sync` rebuilds it from the markdown files with zero data loss. The reverse is not true.
+1. **The record is readable text in git.** Every action is one immutable event file, committed with the code. History is `git log`; merges are file unions and never conflict. Binary stores in the repository are rejected because their diffs are unreadable.
+2. **Current state is computed, never stored in the record.** A ticket's state is a deterministic fold of its events. The same set of events gives the same state on every machine, whatever the merge path.
+3. **Stale reads are allowed; stale writes are refused.** Readers never lock. Writers serialize on one lock per repository and may state what they believe (`--if-rev`, `--if field=value`); if it no longer holds, nothing is written and the caller is told what changed.
+4. **On one machine, everyone sees everything.** Every command reads the live view: all worktrees, local branches and `origin`'s default branch, committed or not. That is what lets many agents in many worktrees coordinate without a server.
+5. **Config drives everything enumerable.** No component, severity, status, label or workflow state is hard-coded. All of them come from `.tickets/config.yml`.
+6. **One binary, no services.** tkt reads and writes local files and a local SQLite cache. The web interface is embedded in the same binary and listens on 127.0.0.1 only. tkt never depends on minirex or any external service.
+7. **Minimalism.** Prefer one mechanism that composes over several special cases. Every feature has to justify the code and the documentation it costs.
+8. **A versioned contract.** `--json` shapes, exit codes and the protocols in the factory contract are an interface (`CONTRACT = 1`). Human-readable output is not.
 
-**2. The ID is not an address.**
-Ticket IDs (`YYYYMMDD-XXXX`) encode the date and a random suffix but not the file path. Finding a file requires scanning 10 shard directories — a deliberate tradeoff that decouples the ID from storage layout and avoids merge conflicts from shared counter state.
+## 2. Layers
 
-**3. Config drives everything enumerable.**
-No component name, severity, label, or team member is hardcoded anywhere in the binary. All enumerated values come from `.tickets/config.yml`. The yad form, the CLI validator, and the DB schema description all read from the same source.
+```
+  cli.ts ── commands/*.ts ─┐
+  serve.ts (HTTP + SSE) ───┼──▶ tickets.ts ──▶ ledger/ledger.ts ──▶ files under .tickets/
+  view.ts (rendered view) ─┘   (ticket model,   (generic event       + live store in
+  snapshot.ts (query/report)    config, JSON)    ledger: fold,        <git-common-dir>/tkt/
+                                                 lock, feed, git)
+```
 
-**4. Stale reads are allowed; stale writes are rejected.**
-Readers never lock and always see a complete file. Writers serialize on one lock. A writer can state what it believes (`--if-rev`, `--if field=value`); if that is no longer true, the write is refused and the caller is told what changed. See [Concurrency model](#concurrency-model).
+- **`src/ledger/`** knows nothing about tickets. It stores *streams* of events, folds them, indexes every worktree and branch, and provides the lock, revs and the change feed. It is tested on its own (`test/ledger/`).
+- **`src/tickets.ts`** is the ticket model on top: fields, validation against the config, the workflow, conditions, and the JSON shapes of the contract.
+- **Commands, the server, the rendered view and the snapshot** are thin users of `Tickets`.
 
-**5. The binary has no network dependencies.**
-`tkt` is a compiled Bun binary. It reads local files, writes local files, and runs local SQLite. No HTTP calls, no auth, no external services.
-
----
-
-## Repository structure
+## 3. Repository layout
 
 ```
 src/
-  cli.ts                  Entry point — command dispatch, error → exit code
-  config.ts               Load and parse .tickets/config.yml
-  schema.ts               TypeScript types (Ticket, Comment)
-  id.ts                   ID generation, file lookup, shard scan
-  markdown.ts             Serialize/parse ticket markdown files (lossless round-trip)
-  db.ts                   SQLite index: versioned schema, upsert, events
-  store.ts                Write path: lock, atomic write, conditions, index freshness
-  flags.ts                Shared --flag parser (rejects unknown flags)
-  errors.ts               TktError + exit codes
-  commands/
-    init.ts               tkt init
-    new.ts                tkt new — yad form + flag mode + --json stdin
-    list.ts               tkt list — filtered table output
-    show.ts               tkt show — print ticket file
-    update.ts             tkt update + tkt comment (conditional writes)
-    changes.ts            tkt changes — change feed with cursors
-    sync.ts               tkt sync — forced full re-index
-    query.ts              tkt query — raw SQL
-    report.ts             tkt report — file-based template engine
-    config.ts             tkt config get/validate/dump
-    schema.ts             tkt schema — human+AI-readable DB schema
-
+  cli.ts                  Entry point: dispatch, --json mode, errors → exit codes, help text
+  tickets.ts              Tickets: the ticket model over the ledger (read, write, claim, JSON shapes)
+  config.ts               Load .tickets/config.yml; workflowOf() fills and checks the workflow section
+  flags.ts                Shared --flag parser: rejects unknown flags; SWITCHES never take a value
+  errors.ts               TktError(message, code, changes) and the EXIT codes
+  out.ts                  Output conventions: print(json, text), warn, fail (JSON errors on stderr)
+  render.ts               Human-readable output (tables, ticket, log, feed, .view files)
+  view.ts                 The rendered view in .tickets/.view/, in every worktree
+  snapshot.ts             In-memory SQLite snapshot for query and report
+  serve.ts                tkt serve: HTTP API, server-sent events, security checks
+  web-assets.ts           Embeds web/dist/* in the binary
+  markdown.ts, schema.ts  v1 ticket parser, kept only for tkt migrate
+  commands/               One file per command (init, new, list, show+log+query, update+comment+claim+release,
+                          changes, sync, report, config, schema, migrate)
+  ledger/
+    ledger.ts             Ledger: live store, scan, fold cache, append, conditions, feed, branches
+    event.ts              Event file format, ids, shards, validation
+    fold.ts               Events → state: registers, observed-remove sets, conflicts
+    git.ts                Reads git's own files (worktrees, refs, packed-refs) and runs git for trees and merge bases
+    fsutil.ts             Atomic writes, fsync
+web/
+  index.html, app.tsx, style.css   The web UI (React 19, plain CSS)
+  dist/                   Build output, not committed
+scripts/build-web.ts      Builds web/ into web/dist/
 test/
-  markdown.test.ts        Round-trip, escaping, legacy-file and fuzz tests
-  cli.test.ts             End-to-end incl. concurrent writers (bun test)
-
-.tickets/
-  config.yml              Project-specific configuration (committed)
-  .gitignore              Excludes tickets.db* and *.tmp
-  <0-9>/                  Shard directories
-    YYYYMMDD-XXXX.md      One file per ticket
-  templates/
-    <name>.sql            SQL query file (named sections)
-    <name>.md             Markdown skeleton (placeholders)
-
-.claude/
-  commands/
-    bug.md                /bug skill definition
-    tkt.md                /tkt skill definition
+  ledger/                 The ledger on its own, including multi-process and git scenarios
+  tkt/                    Commands end to end (cli, view, migrate, serve); harness.ts
+  contract/               The factory contract: shapes, exit codes, protocols P1–P8, guarantees
+  markdown.test.ts        The v1 parser (migrate)
 ```
 
----
+## 4. The ledger
 
-## ID generation and sharding
-
-**Source:** `src/id.ts`
+### 4.1 Event files
 
 ```
-ID format:   YYYYMMDD-XXXX
-             └─ date ─┘└─ 4 random hex chars ─┘
-
-Shard:       minute_of_hour % 10   →   directory 0–9
+.tickets/<shard>/<stream>/<event-id>.md
+  shard     one hex digit: FNV-1a hash of the stream id (keeps directories small)
+  stream    the ticket id: YYYYMMDD-<8 hex> (migrated v1 tickets keep YYYYMMDD-<4 hex>)
+  event id  <UTC timestamp>-<actor slug>-<8 hex>, e.g. 20261208T061002.017Z-agent1-03bd5c2e
 ```
 
-```ts
-export function generateId(): { id: string; shard: string } {
-  const now = new Date();
-  const date = now.toISOString().slice(0, 10).replace(/-/g, "");
-  const suffix = randomBytes(2).toString("hex");
-  const shard = String(now.getMinutes() % 10);
-  return { id: `${date}-${suffix}`, shard };
-}
+```markdown
+---
+op: update
+actor: agent2
+parents: [20261208T061002.017Z-agent1-03bd5c2e]
+set:
+  status: in-progress
+add:
+  labels: [ui]
+remove:
+  labels: [mobile]
+body_is: description          # optional: the body is the new value of this field
+---
+
+<free text: a comment, or the new description>
 ```
 
-**Why minute % 10?**
-Date-based sharding concentrates burst filing (sprint end, release day) into a single directory. Hour-of-day has empty shards at night. Minute-within-hour is effectively random — humans don't control what minute they happen to file a ticket. With 10 fixed shards, a project with 500 tickets averages 50 per shard indefinitely.
+Files are written once (atomically: temp file, fsync, rename) and never changed. `parents` are the stream's heads in the live view when the event was written. A writer's timestamp is always later than its parents', so id order is time order even with skewed clocks. The ledger trims trailing whitespace from bodies.
 
-**Finding a ticket:**
-```ts
-export function findTicketFile(ticketsDir: string, id: string): string | null {
-  for (let s = 0; s < 10; s++) {
-    const p = join(ticketsDir, String(s), `${id}.md`);
-    if (existsSync(p)) return p;
-  }
-  return null;
-}
-```
+### 4.2 The fold (`fold.ts`)
 
-10 filesystem checks. On any modern OS this is sub-millisecond.
+A pure function of the *set* of events:
+- **Order:** topological through `parents`, ties broken by id.
+- **Registers** (`set`, `body_is`): a write supersedes the writes to the same field that it descends from. The writes nobody superseded form the frontier. One distinct value → that value; several → a **conflict**: the latest is shown, the others are reported as alternatives, and any later write descending from all of them resolves it.
+- **Sets** (`add`/`remove`): observed-remove. An element is present if some add of it is not an ancestor of a remove of it, so a concurrent add wins.
+- Parents outside the set (on a branch not merged here) are ignored and reported as `missing`.
 
----
+### 4.3 The live store
 
-## Markdown format
+`<git-common-dir>/tkt/_tickets.db` (named after the ticket directory; `.tickets/.live/live.db` without git) is SQLite in WAL mode, shared by every worktree of the repository on the machine. It holds:
+- the **write lock** (`BEGIN IMMEDIATE`), one per repository;
+- an **index** of which event files exist in which worktree, and which events each unmerged branch adds since its merge base with the current checkout;
+- the **live view**: the fold of the union of all of those, cached per stream;
+- the **rev** of every stream (the feed sequence number of its last change) and the **change feed**, identified by an *epoch*. A cursor is `epoch:seq`.
 
-**Source:** `src/markdown.ts`
+It is a cache: deleting it loses nothing but feed history (`sync --rebuild` starts a new epoch, and old cursors get exit 4). A store created by a newer tkt is refused rather than rebuilt back and forth.
 
-The format is YAML frontmatter followed by a markdown body. Comments are appended to the body, separated by `---` and a header line.
+### 4.4 Reads and writes
 
-```
----
-<yaml frontmatter>
----
+- **Reads** first run a lock-free scan: directory mtimes in every worktree, and git refs and HEADs. Only when something moved (a commit, checkout, pull, another process's write, a deleted worktree) is the change applied under the lock. With nothing moved, a scan costs a few milliseconds and runs no git process.
+- **Writes** (`append`, `appendAs`, batches) hold the lock across scan → check conditions → write files → index → commit. Conditions (`ifRev`, `ifFields` with alternatives, `create`) are checked against the live view; a conflicted field never satisfies `ifFields`. A failed condition throws `LedgerConflict` with the feed rows since the expected rev; a lock not acquired within `busyTimeoutMs` throws `LedgerBusy`.
+- **Scopes:** `live` (everything on the machine) or `branch` (only what is in the current checkout).
+- **Hooks for the layers above:** `onChange(streams)` after any change this process notices, and `onWarning(message)`.
 
-<description (markdown)>
+See `ledger-design.md` for why it is built this way, and the alternatives that were rejected.
 
----
-### Comment — <author> — <ISO timestamp>
+## 5. The ticket layer (`tickets.ts`)
 
-<comment body>
-```
+- **Fields.** `SCALAR_FIELDS` are registers (title, type, status, severity, priority, component, assignee, reporter, environment, affected_version, reproducible, repro_rate, date_observed, screenshot, logfile). `SET_FIELDS` are `labels` and `depends_on`. The description is the body of an event with `body_is: description`; comments are bodies of `comment` events. Unknown keys are kept as registers.
+- **Validation.** `canonical()` maps values to the config's spelling (case-insensitive) and rejects unknown ones; `canonicalSet()` does the same for labels, and checks `depends_on` ids exist.
+- **Writes.** `create` (retries on id collision), `update(id, Change, Conditions)`, `comment`, `claim` and `release`. A `Change` is `{set, sets, add, remove, description}`: `sets` replaces a whole set (the ticket layer turns it into adds and removes against what it saw). An update that changes nothing writes nothing but still checks its conditions, with the same answer a real write would give.
+- **Actor.** `TKT_ACTOR`, else `$USER`, slugged. `withActor(actor, fn)` runs writes as another actor; the server uses it for `--actor-header`. With `require_actor: true`, writes fail without `TKT_ACTOR`.
+- **Errors.** `guard()` turns ledger errors into `TktError` with exit codes 3 (conflict, with `changes`), 5 (busy) or 1.
+- **Shapes.** `Ticket`, `ListItem`, `WriteResult`, `LogEntry` and `ChangeRow` are the contract's JSON shapes (factory contract §5.3). Changing them is a contract change (§11).
 
-**`serialize(ticket)`** builds the file string from a `Ticket` object.  
-**`parse(raw)`** reads a file string back into a `Ticket` object.
+## 6. Rendered view and hooks (`view.ts`, `commands/init.ts`)
 
-The invariant is `serialize(parse(serialize(t))) === serialize(t)`, and `parse` returns the original values. `test/markdown.test.ts` checks this, including a fuzz test.
+After every change the process notices (`onChange`), `renderTickets()` rewrites `.tickets/.view/<id>.md` in **every** worktree, each with its own "not merged here" section. It then compares revs and renders again anything that moved meanwhile (up to five rounds), so a concurrent writer cannot leave a stale file behind. Writes are atomic and skipped when only `rendered_at` would change. A failure never fails the command; it prints a warning that suggests `tkt sync`.
 
-**Frontmatter** is written by a small fixed-order emitter, which keeps diffs minimal. A string is written plain when that is unambiguous. Otherwise it is JSON-quoted: a JSON string is a valid YAML double-quoted scalar, so backslashes, quotes and newlines are all escaped. Values another YAML reader would retype (`true`, `2.10`, `2026-01-01`) are quoted too. Frontmatter is read with `js-yaml` using `FAILSAFE_SCHEMA`, so every scalar stays a string and `2.10` does not become `2.1`. Unknown keys are kept in `ticket.extra` and written back in order.
+The git hooks installed by `tkt init` run `tkt sync --quiet`, which scans and re-renders this worktree. They call the tkt that installed them (falling back to `tkt` on `PATH`) and always exit 0, because a failing `post-checkout` would fail git. `init` never edits hooks it did not write, nor `core.hooksPath`.
 
-**Body.** A line matching `### Comment — <author> — <timestamp>` at column 0 is always a comment boundary, and the `---` line directly above it belongs to the delimiter. On write, any content line starting with `\*### Comment — ` gets one extra leading `\`. On read, one is removed. So descriptions and comments may contain `---`, headings, or pasted tickets.
+## 7. Query and reports (`snapshot.ts`, `commands/report.ts`)
 
-**Legacy files.** Older tkt versions wrote invalid YAML (unescaped backslashes, quotes re-wrapped on every write). If YAML parsing fails, a lenient line parser is used and `ticket.warnings` is set. Values made only of quotes and backslashes (re-quoted empty strings) are read as empty. The next `tkt` write rewrites the file cleanly. `tkt config validate` lists such files.
+`query` and `report` build an in-memory SQLite database from `Tickets.history()` on every run (tables `tickets`, `comments`, `events`; DDL in `SNAPSHOT_DDL`), opened `query_only`. Lists become comma-joined text. `tkt schema` prints the DDL and the config's valid values for agents.
 
-### Adding a new frontmatter field
+Report templates are `.tickets/templates/<name>.sql` (sections introduced by `-- @section: name`) and `<name>.md` (placeholders `{{name}}`). Every `--flag value` passed to `report` becomes `{{flag}}` in both files; in SQL, values are quote-escaped.
 
-1. Add the field to the `Ticket` interface in `src/schema.ts`
-2. Add it to `KNOWN_KEYS`, `serialize()` and `parse()` in `src/markdown.ts`
-3. Add the column to `DDL` and to `upsertTicket()` in `src/db.ts`, and bump `SCHEMA_VERSION` (existing indexes are dropped and rebuilt automatically)
-4. Add it to `cmdSchema()` in `src/commands/schema.ts` for AI visibility
+## 8. The server and the web UI (`serve.ts`, `web/`)
 
-(Fields that only some projects need can live in frontmatter without code changes — they are preserved in `ticket.extra`, but are not indexed.)
+- **Routing** ignores any proxy prefix: the last `/api/meta|events|tickets…` in the path is an API route; otherwise the last path segment names an embedded asset, and a path ending in `/` is the page.
+- **Security** (spec §6.2): bound to 127.0.0.1; `Host` allowlist (DNS rebinding); `Origin` check on writes; writes must be `application/json` (415 otherwise), which forces a CORS preflight that is never answered; 1 MiB body limit; strict CSP whose `script-src` includes the sha256 of the page's one inline script, computed at startup.
+- **Errors → HTTP:** `TktError` code 3 → 409 `{error, changes}`; 5 → 503 with `Retry-After: 1`; "not found" → 404; anything else → 400.
+- **Events:** each SSE client polls the feed every 250 ms without scanning; one shared timer runs a ledger scan every second while any client is connected, so changes from other processes and worktrees appear within about a second. Heartbeat every 5 s (Bun closes idle connections after 10 s).
+- **The UI** (`web/app.tsx`) is one React file with hash routing and relative URLs. Ticket text is only ever rendered as text. List refreshes are coalesced (never more than one in flight, cannot be starved by a stream of events), and only the newest response is applied.
+- **Build:** `scripts/build-web.ts` runs `Bun.build` on `web/index.html` into `web/dist/index.{html,js,css}`; `src/web-assets.ts` imports them `with { type: "file" }`, which embeds them in the compiled binary. `bunfig.toml` preloads the build script for `bun test`, so it rebuilds `web/dist` when a source is newer. Do not use Bun's HTML-import routes or pass the HTML to `--compile`: both produce absolute asset URLs that break behind a path prefix (spec §6.5).
 
----
+## 9. Migration (`commands/migrate.ts`)
 
-## Config system
+Parses every v1 file first (one failure: nothing is migrated). A new ticket becomes a `migrate` event recorded as its reporter at its `created_at`, plus one `comment` event per comment, each with its original author and time (`appendAs`). A ticket that already exists (a v1 file that arrived later from a branch) is diffed three ways against its first migrate event, so later v2 changes are not reverted; comments already present are matched by author and normalized text. The v1 files are copied to `<git-common-dir>/tkt/v1-backup/<time>/`, then removed.
 
-**Source:** `src/config.ts`
+## 10. Making changes
 
-`loadConfig(root?)` reads `.tickets/config.yml` using `js-yaml` and returns a typed `TktConfig` object. `findRoot(start?)` walks up the directory tree from the current directory until it finds `.tickets/config.yml`, throwing if not found — this means `tkt` works from any subdirectory in the project.
+**A new ticket field.** Add it to `SCALAR_FIELDS` (or `SET_FIELDS`) in `tickets.ts`; to `canonical()` if it is enumerated, with its list in the config and `tkt init`'s template; to the `new`/`update` flags; to `SNAPSHOT_DDL` and `snapshot()`; to `render.ts`; and, if it should be editable in the browser, to `web/app.tsx`. Update the schema text, the user guide and the contract if agents rely on it.
 
-`toYadList(values, defaultVal?)` formats an array as a yad combo-box string: `"Value1!Value2!^DefaultValue!Value3"` where `^` marks the pre-selected item.
+**A new command.** Add `src/commands/<name>.ts` exporting `cmd<Name>(args)`; parse flags with `parseFlags(args, [...allowed])`; open `Tickets.open()` and close it; print with `print(jsonValue, () => text)`; throw `TktError` for expected failures. Add it to the dispatch and the help text in `cli.ts`, test it in `test/tkt/`, and document it in the user guide.
 
----
+**A new API route.** Add it in `App.api()` in `serve.ts`, keep it JSON-in/JSON-out, require `If-Match` for anything based on an earlier read, and test it in `test/tkt/serve.test.ts`, including the security checks.
 
-## Concurrency model
+**A new built-in report.** Add `<name>.sql` and `<name>.md` to `.tickets/templates/`; the installer ships every template in that directory.
 
-**Source:** `src/store.ts`
+**A new limitation.** Whenever a change reveals something tkt does not do, add it to `limitations.md` in the same change.
 
-| Concern | Mechanism |
-|---|---|
-| Partial reads | `atomicWrite()`: write `.<name>.<pid>.<rand>.tmp`, `fsync`, `rename` over the target, `fsync` the directory. New tickets use `link()` instead of `rename`, which fails if the id already exists. |
-| Lost updates | All writes run inside `BEGIN IMMEDIATE` on `tickets.db`. That is SQLite's cross-process write lock: it waits up to `busy_timeout` and the OS releases it if the process dies. One lock for the whole repo: writes take milliseconds, so finer locks would add complexity without gain. |
-| Stale writes | `rev` in frontmatter, incremented by every write. `mutateTicket(store, id, fn, {ifRev, ifFields})` checks the conditions under the lock. If they fail, it throws `ConflictError` (exit 3), built from the event log, describing what changed. |
-| Index drift | `ensureFresh()` runs before every command. It compares each file's mtime and size with the index (no lock needed for the check) and re-indexes only what changed, under the lock. This covers git pull/checkout, hand edits, deletions, and a writer that died between `rename` and `COMMIT`. |
-| Catching up | `events` table (`seq, at, ticket_id, rev, actor, op, data`) is written in the same transaction as each change. `tkt changes --since <epoch>:<seq>`. |
-
-Critical section of a write: read file → check conditions → mutate → `rev++` → atomic write → upsert index → append event → `COMMIT`. The file rename is the commit point. The index can lag a file by at most one in-flight write, and catches up at `COMMIT` or at the next `ensureFresh()`.
-
-**Known limits.** Direct edits to ticket files (editor, agent `Edit`) bypass the lock and don't bump `rev`. The index and feed still pick them up, but `--if-rev` cannot detect them. The lock covers one checkout only: separate clones and git worktrees each have their own `.tickets/`. Changes spanning several tickets are not atomic.
-
-## Database layer
-
-**Source:** `src/db.ts`
-
-SQLite is accessed via Bun's built-in `bun:sqlite`. Tables:
-
-- **`tickets`** — one row per ticket. Columns mirror the frontmatter, plus `file_path`, `file_mtime` and `file_size`, which `ensureFresh()` uses to detect changed files.
-- **`comments`** — one row per comment, replaced on every upsert.
-- **`events`** — the change feed.
-- **`meta`** — `epoch` (random id per index build; part of every feed cursor) and `indexed`.
-
-`openDb(ticketsDir)` sets `busy_timeout` first, then WAL mode (retried by hand on a cold start, because that pragma can return `SQLITE_BUSY` without consulting the busy handler). If `PRAGMA user_version` differs from `SCHEMA_VERSION`, it drops and recreates every table, which also creates a new epoch. All write helpers (`upsertTicket`, `removeTicketByPath`, `addEvent`) must be called inside the store's write transaction.
-
-`tkt query` and `tkt report` set `PRAGMA query_only = ON`: the index mirrors the files and must never be written directly.
-
-### DB is disposable
-
-The database is excluded from git (`.tickets/.gitignore`). It is safe to delete, safe to ignore in backups, and safe to restructure: bump `SCHEMA_VERSION` and every checkout rebuilds its index on the next command. Deleting it resets the change feed: old cursors get exit code 4.
-
----
-
-## yad form integration
-
-**Source:** `src/commands/new.ts` — `runYad()`
-
-The yad GUI is invoked with `spawnSync`. All dropdowns are built from config at runtime using `toYadList()`. The form has 16 fields.
-
-**Output parsing:** `--quoted-output` prints every field shell-quoted (`'...'`, with `'\''` for embedded quotes). TXT fields are additionally escaped by yad's `escape_str()` (`\n`, `\t`, `\\`). `parseYadOutput()` splits the shell words and decodes the TXT escapes, all in TypeScript. No `bash eval`, no `|`-separated re-joining (a `|` in a title used to shift every later field), and no `printf %b`. The yad form runs before the write lock is taken. Unit-tested in `test/cli.test.ts`.
-
----
-
-## Report template engine
-
-**Source:** `src/commands/report.ts`
-
-Reports are driven by paired files in `.tickets/templates/`:
-
-- `<name>.sql` — SQL query file with named sections
-- `<name>.md` — markdown skeleton with `{{placeholder}}` variables
-
-### SQL section syntax
-
-```sql
--- @section: section_name
-SELECT ...;
-
--- @section: another_section
-SELECT ...;
-```
-
-Each section is parsed by splitting on `-- @section:` and extracting the name from the first line of each part.
-
-### Placeholder interpolation
-
-`interpolate(template, vars)` replaces `{{key}}` with the corresponding value in the `vars` map. Variables are populated in this order (later entries win):
-
-1. Built-in: `date`, `project.name`, `project.repo`
-2. CLI flags: any `--flag value` passed to `tkt report` (e.g. `--component Auth` → `{{component}}`)
-3. SQL section results: each section name maps to a rendered markdown table
-
-SQL sections can use `{{flag}}` placeholders themselves — interpolation runs on the SQL before execution. This is how `component.sql` filters by `WHERE component = '{{component}}'`.
-
-### `renderTable(rows)`
-
-Converts a SQLite result array into a GitHub-flavored markdown table. Returns `_None_` for empty result sets.
-
-### Adding a new built-in template
-
-Create `.tickets/templates/<name>.sql` and `.tickets/templates/<name>.md`. No code changes needed — `tkt report --template <name>` picks them up automatically.
-
----
-
-## Adding a new command
-
-1. Create `src/commands/<name>.ts` exporting a `cmd<Name>(args: string[])` function
-2. Import it in `src/cli.ts`
-3. Add a `case "<name>": cmd<Name>(args); break;` to the switch
-4. Add the command description to the `HELP` string in `src/cli.ts`
-5. Rebuild: `bun build src/cli.ts --compile --outfile bin/tkt`
-
-Flag parsing uses `parseFlags(args, allowed?)` from `src/flags.ts`. It supports `--name value`, `--name=value` (use this when the value starts with `--`), repeated flags, and bare `--name`. Pass the `allowed` list so typos fail loudly. Throw `TktError(message, code)` for expected failures; `cli.ts` prints the message and exits with the code (`TKT_DEBUG=1` adds a stack trace). Writes must go through `createTicket()` / `mutateTicket()` in `store.ts`.
-
----
-
-## Testing
+## 11. Tests
 
 ```bash
-bun test          # round-trip + fuzz, CLI end-to-end, concurrent writers
+bun test                                   # everything (builds web/dist first if stale)
+bun test test/ledger                       # the ledger alone
+bun test test/tkt/serve.test.ts            # one file
+TKT_BIN=$PWD/bin/tkt bun test test/contract test/tkt   # against the compiled binary
 ```
 
-The CLI tests run `src/cli.ts` in throwaway repos under the system temp dir, including races: 20 concurrent commenters, 10 agents racing for one claim, 50 concurrent creates, readers polling a file during writes, and a cold start on a missing DB.
+- `test/tkt/harness.ts` creates throwaway repositories (`project()`), worktrees (`worktree()`), and runs tkt as a separate process (`tkt`, `ok`, `spawn`), as `bun src/cli.ts` or as `$TKT_BIN`.
+- `test/ledger/driver.ts` runs one ledger operation per process, for races, crashes and lock holding.
+- The contract tests (`test/contract/`) are the factory's guarantee: they run every protocol and guarantee through real processes in real worktrees. tkt does not ship if they fail. Run them against the compiled binary before a release.
 
-## Building
+## 12. Building and releasing
 
 ```bash
-# Requires Bun
-~/.local/share/reflex/bun/bin/bun build src/cli.ts --compile --outfile bin/tkt
-
-# Or via npm script (uses the Bun in PATH or BUN_PATH env)
-npm run build
-
-# Build the installer zip (compiles binary + stages all assets)
-bash build-installer.sh
+bun install
+bun run build              # web UI, then the compiled binary bin/tkt (about 90 MB, includes Bun)
+bash build-installer.sh    # tkt-installer.zip: binary, install.sh, templates, the /tkt and /bug skills
 ```
 
-The `--compile` flag produces a single self-contained executable that includes the Bun runtime. The output binary is ~100MB but has no runtime dependencies on the target machine.
-
----
-
-## Extension points summary
-
-| What to extend | Where | How |
-|---|---|---|
-| New ticket field | `schema.ts`, `markdown.ts`, `db.ts`, `schema.ts` (cmd) | Add to interface → serialize → parse → DB column → bump `SCHEMA_VERSION` |
-| New write operation | `store.ts` `mutateTicket()` | Mutate in the callback, return `{op, data}` for the change feed |
-| New command | `src/commands/<name>.ts` + `cli.ts` | Export function, add case to switch |
-| New report | `.tickets/templates/<name>.sql` + `.md` | No code change, picked up automatically |
-| New config field | `src/config.ts` `TktConfig` interface | Add field, consume where needed |
-| New form field | `runYad()` in `new.ts` | Add `--field` to yad args, extend parse block |
-| Different shard count | `src/id.ts` `generateId()` + `findTicketFile()` | Change modulus and scan loop upper bound |
-| Different ID format | `src/id.ts` `generateId()` | Replace the function body |
+Versions: `VERSION` in `tickets.ts` is the release; `CONTRACT` is the factory contract version. Additive changes (new commands, flags, JSON fields) keep `CONTRACT`; removing or changing anything in the contract's §5, §7 or §8 bumps it, with a migration note. The live store has its own schema version; a newer store is refused by an older tkt, so every tkt on a machine must be upgraded together.

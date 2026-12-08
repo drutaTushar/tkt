@@ -1,60 +1,69 @@
 # Ticket Operations
 
-Query, update, comment on, and report project tickets stored in `.tickets/`.
+Find, read, update, comment on, claim and report on the project's tickets with `./bin/tkt`. Tickets are an event record under `.tickets/`, committed with the code; tkt computes their current state.
 
-## Reading tickets
-- **Single ticket**: `./bin/tkt show <ID>`, or `Read .tickets/<0-9>/<ID>.md` (find it with `ls .tickets/*/<ID>.md`)
-- **Filtered list**: `./bin/tkt list --status open --severity Critical --component Auth`
-- **Raw SQL**: `./bin/tkt query "SELECT id,title,status,severity FROM tickets WHERE ..."`
-- **Full text search**: `grep -r "keyword" .tickets/[0-9]/`
-- **What changed since I last looked**: `./bin/tkt changes --since <cursor>` (the cursor is printed by every `tkt changes`)
+## Before you start
+- Find the repo root (`git rev-parse --show-toplevel`) and run `bin/tkt` from there.
+- Read `.tickets/config.yml` for the valid statuses, severities, priorities, components, types, labels and the workflow. Never invent values; an invalid one fails with exit 1 and lists the valid ones.
+- Use `--json` whenever you will parse the output.
 
-## Writing tickets
-- **Update fields**: `./bin/tkt update <ID> --status closed --assignee tushar`
-- **Update only if nobody changed it since you read it**: add `--if-rev <rev>` (the `rev:` line in the ticket)
-- **Claim**: `./bin/tkt update <ID> --status in-progress --assignee <you> --if status=open,assignee=`
-- **Rewrite description**: `./bin/tkt update <ID> --description "..." --if-rev <rev>` (`--if-rev` is required)
-- **Add comment**: `./bin/tkt comment <ID> "text"` (append-only, never conflicts)
-- **Never** edit ticket files directly with Edit/Write — it bypasses locking and `rev`
-- Exit code **3** = conflict: the ticket changed since you read it. The error shows what changed; re-read, reconsider, retry.
-- **Valid values** for status, severity, priority, component, type, environment: read `.tickets/config.yml`
+## Reading
+- **One ticket**: `./bin/tkt show <ID>` (fields, conflicts, changes not merged here, description, comments). `--json` gives `rev` and everything else.
+- **Quick read without running tkt**: `Read .tickets/.view/<ID>.md`. It is a read-only cache and may be stale; its header gives the `rev` to act on.
+- **History**: `./bin/tkt log <ID>` (every change: who, when, which branch).
+- **Lists**: `./bin/tkt list --status open --severity Critical --component Auth`; `--assignee ""` for unassigned; `--label x`; `--ready` (claimable now); `--conflicted`; `--unmerged`.
+- **SQL**: run `./bin/tkt schema` first, then `./bin/tkt query "SELECT id, title, status FROM tickets WHERE ..."`. Tables: `tickets`, `comments`, `events`. Read-only.
+- **Search text**: `grep -ri "keyword" .tickets/.view/` (rendered tickets), or SQL on `tickets.description` / `comments.body`.
+- **What changed since a cursor**: `./bin/tkt changes --since <cursor>` (every run prints the next cursor).
+
+`list`, `show` and `query` see the live view: every worktree and unmerged local branch on this machine. Add `--branch` for this checkout only. A field marked ⚠ conflicted was changed differently on two histories; `show` lists the values.
+
+## Writing
+- **Fields**: `./bin/tkt update <ID> --status review --assignee bob --priority P1`
+- **Labels**: `--add-label x --remove-label y`. Avoid `--labels a,b` unless you mean to replace the whole list.
+- **Dependencies**: `--depends-on <ID>,<ID>` (replaces the list).
+- **Description**: `./bin/tkt update <ID> --description "..." --if-rev <rev>`. `--if-rev` is required.
+- **Comment**: `./bin/tkt comment <ID> "text"`, or long text with `--stdin`. Comments never conflict.
+- **Claim / release**: `./bin/tkt claim <ID>` assigns it to `$TKT_ACTOR` and starts it; exit 3 means someone else has it. `./bin/tkt release <ID>` gives it back.
+- **New tickets**: use the `/bug` skill, or `./bin/tkt new <type> --title "..." ...`.
+- **Resolve a conflict**: write the value you want (`./bin/tkt update <ID> --status review`), after checking with the user which one is right.
+
+Rules:
+- If you change a ticket based on something you read earlier, pass `--if-rev <rev you read>`, or a field condition such as `--if assignee=$TKT_ACTOR` or `--if "status=open|review"`.
+- Exit **3**: it changed meanwhile and nothing was written. The error lists the changes. Re-read, decide again, retry or tell the user.
+- Exit **5**: busy; retry shortly. Exit **4** (from `changes`): re-read what you care about and use the new cursor.
+- Never create, edit or delete files under `.tickets/` with Edit/Write. Always go through tkt.
+- Writes land as new, uncommitted files in the current checkout. Commit them with the related code: `git add .tickets <code paths>` (always the whole `.tickets` directory). Never run `git clean`, `git stash -u` or `git reset --hard` while ticket changes are uncommitted.
 
 ## Reports
-Reports use paired `.sql` + `.md` files in `.tickets/templates/`. Built-in templates:
-- `./bin/tkt report --template summary` — status counts, critical issues, breakdown by component, unassigned
-- `./bin/tkt report --template weekly` — opened and closed in last 7 days
-- `./bin/tkt report --template component --component Auth` — all tickets in one component
+- `./bin/tkt report --template summary`: status counts, critical issues, by component, unassigned.
+- `./bin/tkt report --template weekly`: opened and closed in the last 7 days.
+- `./bin/tkt report --template component --component Auth`: one component.
+- Custom: `.tickets/templates/<name>.sql` (`-- @section: name` blocks) plus `<name>.md` (`{{name}}` placeholders), then `--template <name>`. Any `--flag value` becomes `{{flag}}`.
 
-To write a custom report: create `.tickets/templates/<name>.sql` (with `-- @section: name` blocks) and `.tickets/templates/<name>.md` (with `{{name}}` placeholders), then run `tkt report --template <name>`.
+Print the markdown output in the chat.
 
-## DB schema
-Before writing any SQL query, run `./bin/tkt schema` to get the full table schema with valid enum values. This is essential — valid values for component, severity, status etc. are project-specific.
+## Typical requests
 
-## Syncing
-Automatic — every command re-indexes changed files. `./bin/tkt sync` forces a full re-index.
-
-## Typical workflows
-
-**User asks "what's open and critical?"**
+**"What's open and critical?"**
 → `./bin/tkt list --status open --severity Critical`
 
-**User asks "close 20260426-7a23"**
-→ `./bin/tkt update 20260426-7a23 --status closed`
-→ `git add .tickets/*/20260426-7a23.md && git commit -m "ticket: close 20260426-7a23"`
+**"Close 20261208-fb196e04"**
+→ `./bin/tkt show 20261208-fb196e04 --json` (note `rev`)
+→ `./bin/tkt update 20261208-fb196e04 --status closed --if-rev <rev>`
+→ Offer: `git add .tickets && git commit -m "ticket: close 20261208-fb196e04"`
 
-**User asks "weekly report"**
+**"What should I work on next?"**
+→ `./bin/tkt list --ready` (ordered by priority, then severity, then age)
+
+**"Take the login bug"**
+→ Find it with `list`, then `./bin/tkt claim <ID>`. On exit 3, say who has it.
+
+**"What happened on the auth ticket?"**
+→ `./bin/tkt log <ID>`
+
+**"Weekly report"**
 → `./bin/tkt report --template weekly`
-→ Print the markdown output in chat
-
-**User asks "what tickets are in the Auth component?"**
-→ `./bin/tkt list --component Auth` or
-→ `./bin/tkt query "SELECT id,title,status,severity FROM tickets WHERE component='Auth' ORDER BY priority"`
 
 **You find a bug while coding**
-→ Mention it, ask if the user wants to file it
-→ If yes, use `/bug` to open the form or `tkt new bug --flags` if non-interactive
-
-## Important
-- Always read `.tickets/config.yml` before filing or updating tickets to use valid field values
-- Never invent component names, severity levels, or labels not in the config
-- Ticket markdown files are the source of truth — the DB is a cache
+→ Mention it and ask whether to file it. If yes, use `/bug`.

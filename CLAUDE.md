@@ -3,69 +3,71 @@
 
 ## Ticket System
 
-Tickets live in `.tickets/` as markdown files with YAML frontmatter. They are committed to git alongside code.
+Tickets live in `.tickets/` as an event record: every action on a ticket (filing, field change, comment, claim) is a small immutable text file, committed with the code it describes. tkt computes the current state from those files. Docs: `docs/user-guide.md`; limits: `docs/limitations.md`.
 
-**Binary**: `./bin/tkt` — run with no args for full command list.  
-**Config**: `.tickets/config.yml` defines all valid values for components, severities, priorities, types, labels, environments, and team members. Always read this before creating or updating tickets.
+**Binary**: `./bin/tkt` (`./bin/tkt help` lists every command). Every command takes `--json`; use it when you parse output.
+**Config**: `.tickets/config.yml` defines the valid components, severities, priorities, types, statuses, labels, environments, team and workflow. Read it before creating or updating tickets; never invent values.
 
 ### Quick reference
 
 | Task | Command |
 |---|---|
-| Read a ticket | `./bin/tkt show <ID>` (or `Read` the file: `.tickets/<0-9>/<ID>.md`) |
+| Read a ticket | `./bin/tkt show <ID>` (or `Read .tickets/.view/<ID>.md`: a read-only cache, may be stale) |
+| History of a ticket | `./bin/tkt log <ID>` |
 | List open tickets | `./bin/tkt list --status open` |
 | List critical | `./bin/tkt list --status open --severity Critical` |
-| SQL query (read-only) | `./bin/tkt query "SELECT ..."` |
-| File a bug (GUI) | `/bug` skill |
-| File a bug (flags) | `./bin/tkt new bug --title "..." --severity Major --component Auth` |
+| Ready to work on | `./bin/tkt list --ready` |
+| Conflicted / not merged here | `./bin/tkt list --conflicted` / `./bin/tkt list --unmerged` |
+| SQL query (read-only) | `./bin/tkt query "SELECT ..."` (run `./bin/tkt schema` first) |
+| File a bug | `/bug` skill, or `./bin/tkt new bug --title "..." --severity Major --component Auth` |
+| File with a long description | `jq -n '{title:"...", description:"..."}' \| ./bin/tkt new bug --stdin` |
 | Update a ticket | `./bin/tkt update <ID> --status closed` |
+| Labels | `./bin/tkt update <ID> --add-label regression --remove-label mobile` |
 | Update only if unchanged | `./bin/tkt update <ID> --status closed --if-rev 4` |
-| Claim a ticket | `./bin/tkt update <ID> --status in-progress --assignee me --if status=open,assignee=` |
-| Add a comment | `./bin/tkt comment <ID> "text"` |
+| Rewrite the description | `./bin/tkt update <ID> --description "..." --if-rev 4` (`--if-rev` required) |
+| Claim / release | `./bin/tkt claim <ID>` / `./bin/tkt release <ID>` |
+| Add a comment | `./bin/tkt comment <ID> "text"` (or `--stdin`) |
 | What changed since I looked | `./bin/tkt changes --since <cursor>` |
-| Summary report | `./bin/tkt report --template summary` |
-| Weekly report | `./bin/tkt report --template weekly` |
-| Component report | `./bin/tkt report --template component --component Auth` |
-| DB schema | `./bin/tkt schema` |
-| Validate tickets | `./bin/tkt config validate` |
+| Reports | `./bin/tkt report --template summary` (also `weekly`; `component --component Auth`) |
+| Validate | `./bin/tkt config validate` |
+| Web interface | `./bin/tkt serve` (127.0.0.1 only; prints its URL) |
 
-### Concurrent use (several agents/sessions)
-- Set `TKT_ACTOR` to a distinct name per agent; it is recorded as comment author and in the change feed.
-- Never edit ticket files with Edit/Write — always go through `tkt`. Direct edits bypass the write lock and `rev`.
-- Every ticket has a `rev` that increases on each write. If you are changing a ticket based on what you read earlier, pass `--if-rev <rev you read>` (or `--if field=value`). Exit code **3** means it changed meanwhile: the error lists what changed — re-read, reconsider, retry.
-- Comments are append-only and never conflict; no condition needed.
-- `tkt changes` prints a cursor; `tkt changes --since <cursor>` lists everything after it. Exit code **4** means the index was rebuilt: re-read the tickets you care about.
+### Rules
+- Never create, edit or delete files under `.tickets/` with Edit/Write or by hand; always go through `tkt`.
+- Set `TKT_ACTOR` to a distinct name per agent or session; it is recorded on every change.
+- Every ticket has a `rev`. If you change a ticket based on what you read earlier, pass `--if-rev <rev you read>` (or `--if field=value`, e.g. `--if assignee=$TKT_ACTOR`). Exit **3** means it changed meanwhile: the error lists what changed. Re-read, reconsider, retry.
+- Exit **5** means busy (write lock not acquired in time); retry. Exit **4** from `changes` means the index was rebuilt: re-read what you care about.
+- Comments never conflict; no condition needed.
+- `list`, `show` and `query` see the live view: every worktree and unmerged local branch on this machine. Add `--branch` to see only this checkout. A ticket closed on an unmerged branch shows as closed but "not merged here".
+- Never run `git clean`, `git stash -u` or `git reset --hard` while there are uncommitted ticket changes: they are new files and would be deleted.
 
 ### When to proactively suggest filing a ticket
 - You discover a bug while reading or changing code
-- A test is failing for a known unfiled reason  
+- A test is failing for a known unfiled reason
 - User says "I'll fix this later" about a real issue
 - A TODO/FIXME comment references an unfiled problem
 
 ### Commit convention
+Commit ticket changes with the code they describe, and always add the whole `.tickets` directory:
 ```
-git add .tickets/<shard>/<ID>.md
-git commit -m "ticket: add <ID> — <title>"
+git add .tickets <code paths>
+git commit -m "fix: ...; close <ID>"
 
-# When closing:
-git add .tickets/<shard>/<ID>.md
+# Ticket-only commits:
+git add .tickets
+git commit -m "ticket: add <ID> — <title>"
 git commit -m "ticket: close <ID>"
 ```
-
-### DB schema
-Run `./bin/tkt schema` to get the full table schema with valid enum values for each column. Always do this before writing a query — valid values for status, severity, component etc. are project-specific and come from `.tickets/config.yml`.
 
 ### Report templates
 Templates live in `.tickets/templates/` as paired `.sql` + `.md` files. The SQL file uses `-- @section: name` to define named result sets. The MD file uses `{{name}}` to inject them as markdown tables. Built-in variables: `{{date}}`, `{{project.name}}`, `{{project.repo}}`. Any `--flag value` passed to `tkt report` is also available as `{{flag}}` in both files.
 
-To create a custom report: add `mytpl.sql` and `mytpl.md` to `.tickets/templates/`, then run `./bin/tkt report --template mytpl`.
-
-### DB is a cache
-The `.md` files are always the source of truth. `tickets.db` is a disposable index that every tkt command keeps in sync automatically (it notices git pulls, checkouts and deleted files). `./bin/tkt sync` forces a full re-index.
+### The index is a cache
+The event files are the record. tkt keeps a disposable index in `.git/tkt/` (never committed) in sync automatically; it notices commits, checkouts, pulls, other worktrees and deleted files. `./bin/tkt sync` forces a refresh; `./bin/tkt sync --rebuild` recreates it.
 
 ### Build the binary
 ```bash
-~/.local/share/reflex/bun/bin/bun build src/cli.ts --compile --outfile bin/tkt
+~/.local/share/reflex/bun/bin/bun run build      # builds the web UI, then bin/tkt
 ```
 
 ---

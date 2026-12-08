@@ -1,27 +1,34 @@
-# cctiketsys
+# tkt
 
-To install dependencies:
+A ticket system that lives in your git repository. Every action on a ticket (filing it, changing a field, commenting, claiming it) is a small immutable text file committed next to the code it describes, so tickets branch, merge and travel with the code, and their history is readable in `git log`. On one machine, every command sees the live state across all worktrees and unmerged branches, so several people and AI agents can work at once without losing each other's changes.
+
+- Command line: `bin/tkt` (`tkt help` lists every command; every command takes `--json`).
+- Web interface: `tkt serve` (board, list, ticket pages; 127.0.0.1 only, for use behind an authenticating proxy).
+- Claude Code skills: `/tkt` and `/bug`.
+
+## Install in your repository
+
+```bash
+unzip tkt-installer.zip -d tkt-installer
+cd your-project && bash /path/to/tkt-installer/install.sh
+```
+
+Then edit `.tickets/config.yml` (components, team, labels, workflow) and commit it. Upgrading from tkt v1: `bin/tkt migrate`.
+
+## Build from source
 
 ```bash
 bun install
+bun run build              # bin/tkt (web UI embedded)
+bun test
+bash build-installer.sh    # tkt-installer.zip
 ```
 
-To run:
+## Docs
 
-```bash
-bun run index.ts
-```
-
-This project was created using `bun init` in bun v1.3.13. [Bun](https://bun.com) is a fast all-in-one JavaScript runtime.
-
-
-# How to install in your repo
-
-The one thing to do before using in another repo: copy bin/tkt to the target repo's bin/, run tkt init to generate .tickets/config.yml, then customize the config for that project's components and team.        
-
-
-# Docs
-
-- [User Guide](docs/user-guide.md)
-- [Developer Guide](docs/developer-guide.md)
-- [Objectives](objectives.md)
+- [User guide](docs/user-guide.md): install, daily use, concurrency, git workflow, web interface, reports, config
+- [Limitations](docs/limitations.md): everything tkt does not do, and what to do instead
+- [Factory contract](docs/factory-contract.md): the rules and guarantees for running many agents on tkt
+- [Developer guide](docs/developer-guide.md): architecture and how to change tkt
+- [v2 spec](docs/tkt-v2-spec.md) and [ledger design](docs/ledger-design.md): the design and its reasoning
+- [Objectives](objectives.md): the original goals of the project

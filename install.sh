@@ -14,14 +14,10 @@ cp "$INSTALLER_DIR/tkt" "$TARGET/bin/tkt"
 chmod +x "$TARGET/bin/tkt"
 echo "  [ok] bin/tkt"
 
-# 2. Init — creates .tickets/config.yml if not already present
+# 2. Init — idempotent: creates .tickets/config.yml if missing, updates
+#    .tickets/.gitignore and installs the git hooks (never overwrites foreign hooks)
 cd "$TARGET"
-if [[ ! -f ".tickets/config.yml" ]]; then
-  ./bin/tkt init
-  echo "  [ok] .tickets/ initialized"
-else
-  echo "  [skip] .tickets/config.yml already exists"
-fi
+./bin/tkt init || echo "  [warn] tkt init failed (v1 tickets? run ./bin/tkt migrate, then ./bin/tkt init)"
 
 # 3. Templates — copy only files that don't already exist (preserve customizations)
 mkdir -p ".tickets/templates"
@@ -64,7 +60,10 @@ fi
 
 echo ""
 echo "Done. Next steps:"
-echo "  1. Edit .tickets/config.yml — set your project name, team, and components"
-echo "  2. ./bin/tkt new bug          file a ticket via CLI flags"
-echo "  3. /bug in Claude Code        file a ticket via GUI form"
-echo "  4. ./bin/tkt report --template summary"
+echo "  1. Edit .tickets/config.yml — set your project name, team, components and workflow; commit it"
+echo "  2. ./bin/tkt new bug --title \"...\"   file a ticket from the command line"
+echo "  3. /bug in Claude Code              file a ticket from the conversation"
+echo "  4. ./bin/tkt serve                  web interface (127.0.0.1; prints its URL)"
+echo "  5. ./bin/tkt report --template summary"
+echo ""
+echo "Upgrading from tkt v1? Run: ./bin/tkt migrate --dry-run, then ./bin/tkt migrate"

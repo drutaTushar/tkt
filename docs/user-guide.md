@@ -1,26 +1,18 @@
 # tkt — User Guide
 
-`tkt` is a git-native ticket system for small-to-medium projects. Tickets are markdown files that live in your repository alongside your code, travel in git commits, and are queryable through a CLI and Claude Code skills.
+`tkt` is a ticket system that lives in your git repository. Every action on a ticket (filing it, changing a field, commenting, claiming it) is a small text file committed next to your code. Tickets therefore branch, merge and travel with the code they describe, and their whole history is readable in `git log`.
+
+On one machine, every tkt command sees the **live view**: the state of every ticket across all your worktrees and unmerged branches, committed or not. Several people, Claude sessions or agents can work at once without losing each other's changes.
+
+This guide is for people using tkt. For running many agents on it, read [`factory-contract.md`](factory-contract.md); for what tkt does not do, [`limitations.md`](limitations.md); for changing tkt itself, [`developer-guide.md`](developer-guide.md).
 
 ---
 
-## Dependencies
+## 1. Install
 
-Before installing, ensure these are available on your system:
+You need `git`. The `tkt` binary is self-contained (it includes the Bun runtime and the web interface). `jq` is optional; the `/bug` skill uses it.
 
-| Dependency | Purpose | Install |
-|---|---|---|
-| `yad` | GUI form for filing tickets interactively | `sudo apt install yad` |
-| `jq` | JSON processing (used internally by some scripts) | `sudo apt install jq` |
-| `git` | Repository detection and commit workflow | pre-installed on most systems |
-
-The `tkt` binary is self-contained — it includes its own runtime (Bun). No Node.js, no npm, no additional packages required after installation.
-
----
-
-## Installation
-
-### From the installer zip
+**From the installer zip:**
 
 ```bash
 unzip tkt-installer.zip -d tkt-installer
@@ -28,379 +20,317 @@ cd your-project
 bash /path/to/tkt-installer/install.sh
 ```
 
-The installer:
-1. Copies `bin/tkt` into your project
-2. Creates `.tickets/` with a starter `config.yml`
-3. Copies report templates into `.tickets/templates/`
-4. Installs Claude Code skill files — into `~/.claude/commands/` if present, otherwise into `.claude/commands/` locally
+The installer copies `bin/tkt` into your project (and adds it to `.gitignore`), runs `tkt init`, copies the report templates into `.tickets/templates/`, and installs the `/tkt` and `/bug` Claude Code skills (into `.claude/commands/` unless you already have them in `~/.claude/commands/`).
 
-### First thing to do after install
+**From source:** `bun install && bun run build` produces `bin/tkt`.
 
-Edit `.tickets/config.yml` to reflect your project:
-
-```yaml
-project:
-  name: my-project
-  repo: owner/my-project
-
-team:
-  - alice
-  - bob
-
-components:
-  - Frontend
-  - Backend
-  - Auth
-  - API
-
-labels:
-  - regression
-  - performance
-  - security
-```
-
-Every field in this file drives the yad form dropdowns and validates ticket data. If a component name is not in this list, `tkt` will reject it. This prevents the `auth` vs `Auth` vs `auth-module` drift that makes ticket systems useless over time.
-
----
-
-## Filing tickets
-
-### Via GUI (recommended for humans)
-
-If you have Claude Code:
-```
-/bug
-```
-
-Or directly from the terminal:
-```bash
-./bin/tkt new
-```
-
-A yad form opens with dropdowns populated from your `config.yml`. Fill in the fields and click OK. The ticket is saved automatically.
-
-### Via CLI flags (good for scripting or Claude)
+## 2. Set up a project
 
 ```bash
-./bin/tkt new bug \
-  --title "Login button unresponsive on mobile" \
-  --severity Critical \
-  --priority P1 \
-  --component Auth \
-  --labels "regression,mobile" \
+./bin/tkt init
+```
+
+`init` is safe to run again. It:
+- creates `.tickets/config.yml` (if missing) and `.tickets/templates/`;
+- adds `.view/`, `.live/` and `*.tmp` to `.tickets/.gitignore`;
+- installs three git hooks (`post-checkout`, `post-merge`, `post-rewrite`) that run `tkt sync --quiet`, so the rendered view follows branch switches and pulls. It never overwrites hooks it did not write; if you already have hooks or use `core.hooksPath`, it prints the line to add yourself.
+
+Then edit `.tickets/config.yml` for your project (§12) and commit it. Every value written to a ticket is checked against it, so `auth`, `Auth` and `auth-module` cannot drift apart.
+
+## 3. File tickets
+
+**From the command line:**
+
+```bash
+./bin/tkt new bug --title "Login button unresponsive on mobile" \
+  --severity Critical --priority P1 --component Auth --labels regression,mobile \
   --description "Steps: open Safari, tap login. Expected: modal. Actual: nothing."
 ```
 
-Valid values for `--severity`, `--priority`, `--component`, `--type`, `--environment` all come from `.tickets/config.yml`.
+The type is the first argument (`bug`, `feature`, `task`, … from `types`) or `--type`. Other flags: `--assignee`, `--environment`, `--affected-version`, `--depends-on <ID>,…`, `--reporter`. Missing fields take the config's `defaults`. Values are matched case-insensitively and stored in the config's spelling; an unknown flag or value fails and lists the valid ones.
 
----
-
-## Ticket IDs and storage
-
-Tickets are stored as markdown files with YAML frontmatter:
-
-```
-.tickets/
-  4/                         ← shard directory (0–9)
-    20260426-7a23.md
-  7/
-    20260503-b1f9.md
-  templates/
-    summary.sql + summary.md
-    weekly.sql + weekly.md
-    component.sql + component.md
-```
-
-**ID format:** `YYYYMMDD-XXXX` — the date the ticket was filed plus 4 random hex characters.
-
-**Sharding:** The shard directory (0–9) is derived from `minute_of_hour % 10` at the moment of creation. This distributes tickets evenly regardless of how many are filed on the same day, since the minute within the hour is effectively random from a human behavior standpoint.
-
-**Finding a ticket:** `tkt show 20260426-7a23` scans the 10 shard directories — at most 10 filesystem checks, takes microseconds.
-
-### Markdown format
-
-Each ticket is a plain markdown file with YAML frontmatter:
-
-```markdown
----
-id: 20260426-7a23
-title: Login button unresponsive on mobile
-type: Bug
-status: open
-severity: Critical
-priority: P1
-component: Auth
-labels: [regression, mobile]
-reporter: alice
-assignee: bob
-reproducible: true
-repro_rate: 90
-environment: Production
-affected_version: "2.3.1"
-date_observed: 2026-04-26
-created_at: 2026-04-26T14:23:11.000Z
-updated_at: 2026-04-26T14:23:11.000Z
-rev: 2
----
-
-## Steps to reproduce
-1. Open Safari on iOS 17
-2. Tap the login button
-
-## Expected
-Login modal opens.
-
-## Actual
-No response. No console errors.
-
----
-### Comment — bob — 2026-04-26T15:00:00.000Z
-
-Reproduced on Chrome Android 114 as well.
-```
-
-`rev` counts writes: every `tkt` change increments it (see [Working concurrently](#working-concurrently)). Frontmatter keys `tkt` does not know are preserved, so you can add your own fields. Description and comment text may contain anything — `---` rules, headings, even a pasted ticket. A content line that starts with `### Comment — ` is stored with a leading `\` so it can never be mistaken for a real comment.
-
-Because tickets are plain markdown, they:
-- Render in GitHub and GitLab automatically
-- Diff cleanly in pull requests
-- Are searchable with `grep` and `rg`
-- Are readable by any AI agent without any tooling
-
----
-
-## Viewing and managing tickets
+**As JSON on stdin** (best for long descriptions and scripts; quotes and newlines survive):
 
 ```bash
-# List all open tickets
-./bin/tkt list --status open
-
-# Filter by multiple fields
-./bin/tkt list --status open --severity Critical --component Auth
-
-# Show full ticket
-./bin/tkt show 20260426-7a23
-
-# Update fields
-./bin/tkt update 20260426-7a23 --status in-progress --assignee bob
-./bin/tkt update 20260426-7a23 --labels regression,mobile
-
-# Rewrite the description (must name the rev you read — see below)
-./bin/tkt update 20260426-7a23 --description "..." --if-rev 3
-
-# Add a comment
-./bin/tkt comment 20260426-7a23 "Narrowed down to Safari 17 only"
-
-# Close a ticket
-./bin/tkt update 20260426-7a23 --status closed
+jq -n --arg d "$DESCRIPTION" '{title: "Login fails", component: "Auth", labels: "mobile", description: $d}' \
+  | ./bin/tkt new bug --stdin --json
 ```
 
-Valid values for `--status`, `--severity`, `--priority`, `--component`, `--type`, `--environment` and `--labels` are enforced against `config.yml` on both `new` and `update` (matching is case-insensitive; the config spelling is stored). Unknown flags are rejected, so a typo like `--sevrity` fails instead of silently using the default.
+**In the browser:** `tkt serve` (§9), then **New ticket**.
 
----
+**In Claude Code:** `/bug`. Claude gathers the details from the conversation and files the ticket.
 
-## Working concurrently
+New ticket ids look like `20261208-fb196e04`: the date and 8 random hex digits.
 
-Several people, Claude sessions or agents can use `tkt` on the same checkout at once.
-
-**What tkt guarantees**
-- **No partial reads.** Ticket files are replaced atomically (temp file + rename). A plain `cat` or an agent's `Read` always sees a complete version.
-- **No lost writes.** Writes take a short exclusive lock, so two comments added at the same moment both land.
-- **Stale writes are rejected, never silently applied** — if you ask for it (below).
-- **The index never lags the files.** Every command picks up `git pull`, branch switches, hand edits and deleted files before answering.
-
-**Identify yourself.** Set `TKT_ACTOR` (e.g. `TKT_ACTOR=agent-3`). It is used as comment author, default reporter, and in the change feed. It defaults to `$USER`.
-
-**Conditional writes.** An agent's knowledge of a ticket is a snapshot from when it read it. To act on that snapshot safely:
+## 4. Read tickets
 
 ```bash
-# Only if nobody changed the ticket since I read rev 4
-./bin/tkt update 20260426-7a23 --status closed --if-rev 4
+./bin/tkt list                                    # every ticket, by priority, then severity, then age
+./bin/tkt list --status open,review --component Auth
+./bin/tkt list --assignee ""                      # unassigned
+./bin/tkt list --label mobile --severity Critical
+./bin/tkt list --ready                            # claimable, unassigned, no conflict on status/assignee, every dependency done
+./bin/tkt list --conflicted                       # fields changed differently on two branches (§6)
+./bin/tkt list --unmerged                         # with changes not merged into this checkout yet
 
-# Only if these fields still hold — a claim that exactly one agent can win
-./bin/tkt update 20260426-7a23 --status in-progress --assignee agent-3 --if status=open,assignee=
+./bin/tkt show 20261208-fb196e04                  # fields, conflicts, unmerged changes, description, comments
+./bin/tkt log 20261208-fb196e04                   # every change, oldest first: who, when, which branch
 ```
 
-If the condition fails, nothing is written, the exit code is **3**, and the error lists what changed:
+Every command takes `--json` (results on stdout, errors as JSON on stderr). Human-readable output may change between releases; scripts should use `--json`.
 
-```
-Conflict: 20260426-7a23 is at rev 6, you expected rev 4.
-Changes since rev 4:
-  rev 5 by agent-1: comment "Narrowed down to Safari 17"
-  rev 6 by bob: status: "open" → "review"
-Re-read with: tkt show 20260426-7a23   then retry with --if-rev 6
-```
+**The rendered view.** tkt also keeps a readable copy of every ticket at `.tickets/.view/<id>.md`, refreshed after every tkt write and by the git hooks. It is handy for `grep`, editors and agents that read files, but it is a cache: it can be stale, and it is not committed. Its header tells you the `rev` to act on (§7).
 
-Comments are append-only and never conflict, so `tkt comment` needs no condition. `--description` always requires `--if-rev`.
-
-**Change feed.** Catch up on what others did instead of re-reading everything:
+## 5. Change tickets
 
 ```bash
-./bin/tkt changes                      # recent changes + a cursor
-./bin/tkt changes --since 3f9a01c2:41  # everything after that cursor
-./bin/tkt changes --ticket 20260426-7a23 --json
+./bin/tkt update <ID> --status in-progress --assignee bob
+./bin/tkt update <ID> --add-label regression --remove-label mobile
+./bin/tkt update <ID> --labels regression,mobile          # replaces the whole list
+./bin/tkt update <ID> --depends-on 20261208-0a1b2c3d       # replaces the whole list
+./bin/tkt update <ID> --description "..." --if-rev 7       # the description always needs --if-rev
+./bin/tkt comment <ID> "Narrowed down to Safari 17"        # or: --stdin
+./bin/tkt update <ID> --status closed
 ```
 
-Each run ends with `cursor: <epoch>:<seq>`. If `tickets.db` was deleted or rebuilt, an old cursor gives exit code **4**: re-read the tickets you care about and continue from the new cursor. Changes made outside `tkt` (git, editors) appear as `changed outside tkt`.
+Prefer `--add-label` / `--remove-label`: `--labels` sets the whole list as *you* last saw it, and would drop a label someone else added meanwhile.
 
-**Don't edit ticket files by hand while agents are working.** Direct edits bypass the lock and do not bump `rev`, so a conditional write cannot detect them.
-
-**Scope:** these guarantees hold within one checkout. Separate clones or git worktrees each have their own `.tickets/` and their own lock. Coordinating across them is an open design question.
-
-**Exit codes:** `0` ok · `1` error · `3` conflict · `4` change-feed cursor reset.
-
----
-
-## Querying
-
-`tkt` maintains a SQLite database (`.tickets/tickets.db`) as a query index. The markdown files are always the source of truth. Every command first re-indexes any files that changed, so the index stays current. `tkt query` is read-only.
+**Claiming** is the "I'm on it" step, used mostly by agents:
 
 ```bash
-# Raw SQL query
+./bin/tkt claim <ID>              # assigns you and moves it to workflow.claimed; fails (exit 3) if someone else has it
+./bin/tkt release <ID>            # gives it back (unassigns, moves it to workflow.released)
+./bin/tkt claim <ID> --from bob   # takes over bob's claim, only if bob still holds it
+```
+
+Claiming the same ticket twice is harmless. Which statuses can be claimed, and where claims move them, is set in `workflow` (§12).
+
+## 6. Branches, worktrees and the live view
+
+Each change is written as a new file in **the checkout where you ran tkt**. Commit those files like code (§8). Until then they exist only in that worktree, but every tkt command on the machine already sees them.
+
+**What "live" includes:** every worktree of the repository, its local branches (checked out or not), and `origin`'s default branch. A branch that is merged or deleted stops contributing. Add `--branch` to `list`, `show` or `query` to see only what is in your current checkout.
+
+**Unmerged changes (⎇).** If a ticket was changed on a branch that is not merged into your checkout, `show` lists those changes under "Not merged into this checkout yet", with the branch names, and `list --unmerged` finds them. When an agent closes a ticket on its branch, the ticket shows as `closed` live straight away, and becomes closed on `main` when the branch merges.
+
+**Conflicts (⚠).** Within one machine, writes never conflict: each builds on everything before it. When histories from different machines meet (after a fetch or merge) and both changed the same field differently, tkt keeps both values, shows the latest, and flags the field as conflicted. Labels and comments from both sides are simply kept. To resolve a conflict, write the value you want:
+
+```bash
+./bin/tkt show <ID>                       # the Conflicts section lists each value, who wrote it, on which branch
+./bin/tkt update <ID> --status review     # any new write to the field resolves it
+```
+
+A conflicted field never satisfies an `--if field=value` condition, so a conditional write cannot act on a value nobody agreed on.
+
+## 7. Working concurrently
+
+**Identify yourself.** Set `TKT_ACTOR` (for example `TKT_ACTOR=agent-3`) for every agent or session. It is recorded on every change and in the change feed. It defaults to `$USER`. With `require_actor: true` in the config, writes fail unless it is set.
+
+**Conditional writes.** What you read is a snapshot. To act on it safely, name what you expect:
+
+```bash
+./bin/tkt update <ID> --status closed --if-rev 4                  # only if nothing changed since rev 4
+./bin/tkt update <ID> --status review --if assignee=agent-3        # only if I still own it
+./bin/tkt update <ID> --assignee alice --if "status=open|review,assignee="   # alternatives with |; empty = unset
+```
+
+Every ticket has a `rev` (shown by `show`, in `--json` output and in the `.view` file) that increases with every change to it. If a condition fails, nothing is written, the exit code is **3**, and the error lists the changes you missed:
+
+```
+Conflict: 20261208-fb196e04 is at rev 22, you expected rev 21.
+Changes since then:
+  rev 22: cli-user update severity="Minor"
+```
+
+Re-read, decide again, retry. Comments never conflict, so `tkt comment` needs no condition.
+
+**The change feed** tells you what happened since you last looked:
+
+```bash
+./bin/tkt changes                          # recent changes, ending with a cursor
+./bin/tkt changes --since 3f9a01c2:41      # everything after that cursor
+./bin/tkt changes --since 3f9a01c2:41 --wait 30 --ticket <ID>   # block until something happens
+```
+
+Exit code **4** means the live index was rebuilt and the cursor is from before: re-read the tickets you care about and continue from the new cursor.
+
+**Busy.** Writes take a short lock (tens of milliseconds). If it cannot be had within 15 s (`TKT_BUSY_TIMEOUT_MS`), tkt exits **5** without writing; retry.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | OK |
+| 1 | Error (invalid value, unknown ticket, …) |
+| 3 | Conflict: changed since you read it; nothing written |
+| 4 | Change-feed cursor reset |
+| 5 | Busy: the write lock was not acquired in time; nothing written |
+
+## 8. Git workflow
+
+Commit ticket changes **with the code they describe**, and always add the whole `.tickets` directory:
+
+```bash
+git add .tickets src/auth/login.ts
+git commit -m "fix: login on Safari; close 20261208-fb196e04"
+```
+
+Ticket-only commits follow the convention `ticket: add <ID> — <title>` and `ticket: close <ID>`.
+
+Ticket files never conflict in git: each change is a new file, so merges, rebases, cherry-picks and squashes all just work, even when the code conflicts.
+
+**Do not lose uncommitted ticket changes.** `git clean`, `git stash -u`, `git reset --hard` (after `git add`) and `git worktree remove --force` delete new, uncommitted files, ticket changes included. Plain `git stash` and `git checkout -- .tickets` leave them alone. Never create, edit or delete files under `.tickets/<shard>/` by hand; always go through tkt.
+
+## 9. Web interface
+
+```bash
+./bin/tkt serve                   # prints {"url": "http://127.0.0.1:PORT/", "pid": N}
+./bin/tkt serve --port 8080
+```
+
+Open the printed URL. You get:
+- a **board** with a column per status (drag a card to change its status) and a sortable **list**, both with filters;
+- a **ticket page** where you can edit fields, labels, dependencies and the description, resolve conflicts ("Use this value"), read the full history and comment;
+- a **New ticket** form;
+- a **Live / Branch** switch (§6), and live updates as anyone changes tickets.
+
+Every edit is conditional on the rev the page showed. If someone changed the ticket meanwhile, nothing is saved, and the page says who changed what and reloads.
+
+**Where web edits go.** They are written as uncommitted files in the checkout where `tkt serve` was started; the top bar shows how many. Start it in the checkout whose branch should carry them (usually the main one), and commit `.tickets` there.
+
+**Access.** The server listens on 127.0.0.1 only and has no login. To use it from elsewhere, put an authenticating proxy in front of it (it works under any path prefix):
+- `--allow-host tickets.example.com` accepts that host name (the proxy's public name); other names are refused, which blocks DNS-rebinding attacks.
+- `--actor-header X-Remote-User` records each write as the user the proxy names in that header. The proxy must strip any copy of the header sent by the client.
+
+See [`limitations.md`](limitations.md) §12 for what the web interface does not do.
+
+## 10. Queries and reports
+
+```bash
+./bin/tkt schema                  # tables, columns and this project's valid values: read before writing SQL
 ./bin/tkt query "SELECT id, title, severity FROM tickets WHERE status = 'open' ORDER BY priority"
-
-# Print the full schema with valid enum values (useful before writing queries)
-./bin/tkt schema
-
-# Force a full re-index (normally unnecessary)
-./bin/tkt sync
+./bin/tkt query "SELECT ticket_id, COUNT(*) FROM comments GROUP BY ticket_id" --branch
 ```
 
-The database is gitignored. If it is missing, corrupt, or from an older `tkt` version, it is recreated automatically.
+`query` runs read-only SQL over a snapshot of the live view (or of this checkout with `--branch`), built fresh each time. Tables: `tickets`, `comments` and `events` (every change). Lists such as `labels` are comma-joined text.
 
----
-
-## Reports
-
-Reports are generated from paired `.sql` + `.md` template files in `.tickets/templates/`.
+**Reports** are markdown generated from paired templates in `.tickets/templates/`:
 
 ```bash
-# Built-in templates
 ./bin/tkt report --template summary
 ./bin/tkt report --template weekly
 ./bin/tkt report --template component --component Auth
 ```
 
-Output is markdown printed to stdout — pipe it to a file, paste it into a PR description, or display it in Claude.
+To write your own, add two files:
 
-### Custom reports
-
-Create two files in `.tickets/templates/`:
-
-**`mytpl.sql`** — named SQL sections:
+`mytpl.sql`, with named result sets:
 ```sql
 -- @section: open_bugs
-SELECT id, title, severity, assignee
-FROM tickets
-WHERE status = 'open' AND type = 'Bug'
-ORDER BY priority;
+SELECT id, title, severity, assignee FROM tickets WHERE status = 'open' AND type = 'Bug' ORDER BY priority;
 
 -- @section: by_assignee
-SELECT assignee, COUNT(*) as count
-FROM tickets
-WHERE status = 'open'
-GROUP BY assignee;
+SELECT assignee, COUNT(*) AS count FROM tickets WHERE status = 'open' GROUP BY assignee;
 ```
 
-**`mytpl.md`** — markdown skeleton with placeholders:
+`mytpl.md`, with placeholders:
 ```markdown
 # {{project.name}} — Bug Report
 _{{date}}_
 
-## Open Bugs
+## Open bugs
 {{open_bugs}}
 
-## By Assignee
+## By assignee
 {{by_assignee}}
 ```
 
-Run it:
-```bash
-./bin/tkt report --template mytpl
-```
+Then `./bin/tkt report --template mytpl`. Built-in variables: `{{date}}`, `{{project.name}}`, `{{project.repo}}`. Any `--flag value` you pass is available as `{{flag}}` in both files; in SQL, single quotes in values are escaped, so put placeholders inside `'...'`.
 
-**Built-in variables:** `{{date}}`, `{{project.name}}`, `{{project.repo}}`  
-**Flag passthrough:** any `--flag value` you pass to `tkt report` is available as `{{flag}}` in both files. The `component` template uses this: `WHERE component = '{{component}}'`. In the SQL file, single quotes in values are escaped, so place placeholders inside `'...'` string literals.
+## 11. Claude Code
 
----
+The installer adds two skills:
+- **`/tkt`**: ticket operations (find, read, update, comment, claim, report) from natural-language requests such as "what's open and critical?" or "close the auth bug".
+- **`/bug`**: files a bug from what you have been discussing, asking only for what it cannot infer.
 
-## Git workflow
+Add the ticket section of this repository's `CLAUDE.md` to your project's, so Claude knows the rules: use tkt for every change, pass `--if-rev`, commit `.tickets` with code, and suggest filing a ticket when it finds a bug. For agents working unattended, use the instruction card in [`factory-contract.md`](factory-contract.md) §13.
 
-Tickets are committed alongside the code that causes or fixes them.
+## 12. Config reference
 
-```bash
-# After filing a new ticket
-git add .tickets/<shard>/<id>.md
-git commit -m "ticket: add 20260426-7a23 — login button unresponsive"
-
-# After closing a ticket
-git add .tickets/<shard>/<id>.md
-git commit -m "ticket: close 20260426-7a23"
-
-# Never commit the database
-# (.tickets/.gitignore already excludes tickets.db)
-```
-
----
-
-## Claude Code integration
-
-### Skills installed by the installer
-
-**`/bug`** — opens the yad GUI form, saves the ticket, offers to commit.
-
-**`/tkt`** — full ticket operations: query, update, report. Includes typical workflows so Claude knows how to respond to natural language requests like "what's open and critical?" or "close the auth bug."
-
-### What Claude can do autonomously
-
-Because `tkt` outputs markdown and accepts plain flags, Claude can:
-
-- File tickets without the GUI: `./bin/tkt new bug --title "..." --severity Major ...`
-- Query the state of the project: `./bin/tkt query "SELECT ..."`
-- Generate reports: `./bin/tkt report --template summary`
-- Update and comment on tickets: `./bin/tkt update <id> --status closed`
-- Read any ticket directly: `Read .tickets/<shard>/<id>.md`
-
-Before writing any SQL query, Claude should run `./bin/tkt schema` to get the exact column names and valid enum values for this project.
-
-### Proactive ticket filing
-
-Claude is configured (via `CLAUDE.md`) to suggest filing a ticket when it:
-- Discovers a bug while reading or modifying code
-- Sees a failing test with no corresponding ticket
-- Notices a TODO/FIXME comment referencing an unfiled problem
-
----
-
-## Config reference
-
-`.tickets/config.yml` controls everything project-specific:
+`.tickets/config.yml`:
 
 ```yaml
 project:
-  name: string          # shown in report headers
-  repo: string          # owner/repo
+  name: my-project          # shown in reports and the web interface
+  repo: owner/my-project
 
-team: [string]          # valid reporter and assignee values
+team: [alice, bob]          # offered as assignees (any actor name is accepted)
 
-components: [string]    # dropdown in form, validated on write
-labels: [string]        # validated on write
-environments: [string]  # dropdown in form
-severities: [string]    # dropdown in form
-priorities: [string]    # dropdown in form
-types: [string]         # dropdown in form
-statuses: [string]      # validated on update
+components: [Frontend, Backend, API, Auth]
+labels: [regression, performance, security]
+environments: [Production, Staging, Dev, Local]
+severities: [Blocker, Critical, Major, Minor, Trivial]
+priorities: [P0, P1, P2, P3]          # list order is sort order: first = most urgent
+types: [Bug, Feature, Task]
+statuses: [open, in-progress, review, closed, wontfix]   # board columns, in this order
 
-defaults:
-  severity: string      # pre-selected in form
-  priority: string
-  environment: string
-  type: string
+defaults:                   # used by tkt new and the web form
+  severity: Major
+  priority: P2
+  environment: Dev
+  type: Bug
+
+workflow:
+  claimable: [open]         # statuses tkt claim accepts and list --ready offers
+  claimed: in-progress      # status after a claim
+  released: open            # status after a release
+  done: [closed, wontfix]   # statuses that satisfy a dependency
+  require_actor: false      # true: writes fail unless TKT_ACTOR is set (recommended for agents)
 ```
 
-Validate all existing tickets against the current config:
+Check everything against the config with:
+
 ```bash
 ./bin/tkt config validate
 ```
 
-This checks every ticket file for invalid values, unparseable frontmatter, duplicate ids, and file names that don't match the id. It exits non-zero on errors, so you can run it in CI after editing config to catch drift.
+It checks the config itself, every event file, and the current value of every ticket. It exits non-zero on errors, so it can run in CI. After you remove a value from the config, old tickets keep it; `validate` lists them so you can update them.
+
+`./bin/tkt config get components` prints one config value; `./bin/tkt config dump` prints it all as JSON.
+
+## 13. How tickets are stored
+
+```
+.tickets/
+  config.yml                committed
+  templates/                committed: report templates
+  4/                        a shard: one hex digit derived from the ticket id
+    20261208-fb196e04/      one directory per ticket
+      20261208T165301.120Z-alice-1f2e3d4c.md     one immutable file per change
+      20261208T170512.004Z-agent_1-9a8b7c6d.md
+  .view/                    not committed: the rendered view (§4)
+```
+
+An event file is a short frontmatter block (the operation, the actor, the previous events it builds on, the fields it sets) followed by the description or comment text:
+
+```markdown
+---
+op: comment
+actor: alice
+parents: [20261208T165301.120Z-alice-1f2e3d4c]
+---
+
+Reproduced on Chrome Android too.
+```
+
+The current state of a ticket is computed from its events. A small index (`<git dir>/tkt/`, never committed) makes that fast and provides the write lock and the change feed. It is disposable: tkt keeps it in sync automatically, and `tkt sync --rebuild` recreates it.
+
+## 14. Upgrading from tkt v1
+
+tkt v1 kept one markdown file per ticket (`.tickets/<n>/<ID>.md`). tkt v2 refuses to run while such files exist. Convert them once:
+
+```bash
+./bin/tkt migrate --dry-run       # what would happen
+./bin/tkt migrate                 # convert; keeps a backup in <git dir>/tkt/v1-backup/
+git add .tickets && git commit -m "tickets: migrate to tkt v2"
+```
+
+Each v1 ticket becomes a creation event recorded as its reporter at its original time, plus one event per comment. The old files are removed (the backup stays local). Migration is idempotent. If a branch still changes a v1 file after the migration, merging it gives a modify/delete conflict: keep the v1 file (`git add` it), run `tkt migrate` again, and commit. Upgrade tkt on every machine and in every agent together: v1 cannot read v2 tickets.
