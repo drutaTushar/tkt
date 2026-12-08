@@ -10,6 +10,7 @@ import { cmdSchema } from "./commands/schema";
 import { cmdLog, cmdQuery, cmdShow } from "./commands/show";
 import { cmdSync } from "./commands/sync";
 import { cmdClaim, cmdComment, cmdRelease, cmdUpdate } from "./commands/update";
+import { cmdServe } from "./serve";
 import { TktError } from "./errors";
 import { LIVE_SCHEMA } from "./ledger/ledger";
 import { fail, out, print } from "./out";
@@ -45,6 +46,7 @@ Commands:
   config dump                   Dump the config as JSON
   schema                        Query tables and valid values (for AI agents)
   migrate [--dry-run]           Convert v1 ticket files to v2 events (idempotent; keeps a backup)
+  serve [--port N]              Web interface on 127.0.0.1 (--allow-host NAME, --actor-header NAME); prints {"url","pid"}
   version                       Versions of tkt, the JSON contract and the live store
 
 Every command takes --json: results as JSON on stdout, errors as JSON on stderr.
@@ -77,6 +79,7 @@ try {
     case "config":  cmdConfig(args); break;
     case "schema":  cmdSchema(); break;
     case "migrate": cmdMigrate(args); break;
+    case "serve":   await cmdServe(args); break;
     case "version":
     case "--version":
       print({ tkt: VERSION, contract: CONTRACT, store: LIVE_SCHEMA }, `tkt ${VERSION} (contract ${CONTRACT}, store schema ${LIVE_SCHEMA})`);

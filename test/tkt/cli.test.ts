@@ -130,7 +130,12 @@ describe("updating", () => {
     expect(same).toMatchObject({ changed: false, event: null, path: null });
     const stale = await tkt(r, ["update", id, "--status", "open", "--if", "status=closed", "--json"]);
     expect(stale.code).toBe(3);
-    expect((await ok(r, ["log", id])).length).toBe(1);
+    const { rev } = await ok(r, ["show", id]);
+    await ok(r, ["comment", id, "meanwhile"], { actor: "bob" });
+    const staleRev = await tkt(r, ["update", id, "--status", "open", "--if-rev", String(rev), "--json"]);
+    expect(staleRev.code).toBe(3);
+    expect(staleRev.errJson.changes).toEqual([expect.objectContaining({ actor: "bob", op: "comment" })]); // same answer as a real write
+    expect((await ok(r, ["log", id])).length).toBe(2);
   });
 
   test("--description requires --if-rev; --if accepts one of several values with |", async () => {

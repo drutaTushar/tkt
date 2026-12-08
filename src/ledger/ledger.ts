@@ -301,9 +301,10 @@ export class Ledger {
   /**
    * Change feed after `since` (cursor "epoch:seq"), optionally for one stream.
    * Without `since`, from the start; or with `tail`, the last `limit` rows and the current cursor.
+   * `scan: false` reads the feed as it is, for pollers that scan on their own schedule.
    */
-  changes(since?: string, limit = 100, stream?: string, tail = false): Changes {
-    this.refresh();
+  changes(since?: string, limit = 100, stream?: string, tail = false, scan = true): Changes {
+    if (scan) this.refresh();
     return this.snapshot(() => {
       const epoch = this.meta("epoch")!;
       const head = this.maxSeq();
@@ -817,7 +818,8 @@ export class Ledger {
     return ((this.db.query("SELECT seq FROM sqlite_sequence WHERE name = 'feed'").get() as any)?.seq as number) ?? 0;
   }
 
-  private changesSince(stream: string, rev: number): ChangeSince[] {
+  /** Feed rows of a stream after `rev`, as data (what a stale --if-rev missed). No scan. */
+  changesSince(stream: string, rev: number): ChangeSince[] {
     return (this.db.query(
       "SELECT f.seq, f.kind, f.actor, f.op, e.json FROM feed f LEFT JOIN events e ON e.id = f.event WHERE f.stream = ? AND f.seq > ? ORDER BY f.seq",
     ).all(stream, rev) as any[]).map((r) => ({

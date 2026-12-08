@@ -11,6 +11,7 @@ echo "Building tkt installer..."
 
 # 1. Compile binary
 echo "  Compiling bin/tkt..."
+"$BUN" scripts/build-web.ts --force
 "$BUN" build src/cli.ts --compile --outfile bin/tkt
 echo "  [ok] bin/tkt ($(du -sh bin/tkt | cut -f1))"
 

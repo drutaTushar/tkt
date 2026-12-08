@@ -1,0 +1,195 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { DRIVER } from "../ledger/helpers";
+import { cleanup, commitAll, newTicket, ok, project, spawn, worktree } from "./harness";
+
+// tkt serve (docs/tkt-v2-spec.md §6): HTTP API, event stream, defences.
+
+const servers: { kill: (sig?: number) => void }[] = [];
+afterAll(() => { for (const s of servers) s.kill(); cleanup(); });
+
+async function serve(cwd: string, args: string[] = [], env: Record<string, string> = {}) {
+  const p = spawn(cwd, ["serve", ...args], { actor: "server", env });
+  servers.push(p);
+  const reader = p.stdout.getReader();
+  let text = "";
+  while (!text.includes("\n")) text += new TextDecoder().decode((await reader.read()).value);
+  reader.releaseLock();
+  const { url, pid } = JSON.parse(text.split("\n")[0]!);
+  return { url: url as string, pid: pid as number, proc: p };
+}
+
+const send = (url: string, method: string, body?: unknown, headers: Record<string, string> = {}) =>
+  fetch(url, { method, headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+/** A raw request, so the Host header is exactly what we say. */
+async function rawGet(port: number, path: string, host: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let buf = "";
+    Bun.connect({
+      hostname: "127.0.0.1", port,
+      socket: {
+        open(s) { s.write(`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`); },
+        data(_s, d) { buf += d.toString(); },
+        close() { resolve(Number(buf.split(" ")[1])); },
+        error(_s, e) { reject(e); },
+      },
+    }).catch(reject);
+  });
+}
+
+describe("tkt serve", () => {
+  test("prints its url, serves the page with a strict CSP, and the API under any path prefix", async () => {
+    const r = project();
+    const { url } = await serve(r);
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    const page = await fetch(url);
+    expect(page.status).toBe(200);
+    const csp = page.headers.get("content-security-policy")!;
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toMatch(/script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/);
+    const html = await page.text();
+    const inline = /<script>([\s\S]*?)<\/script>/.exec(html)![1]!;
+    expect(csp).toContain(`'sha256-${new Bun.CryptoHasher("sha256").update(inline).digest("base64")}'`);
+    for (const asset of ["index.js", "index.css"]) {
+      expect(html).toContain(`./${asset}`);
+      expect((await fetch(`${url}proxy/8080/${asset}`)).status).toBe(200);
+    }
+    const meta = await (await fetch(`${url}proxy/8080/api/meta`)).json();
+    expect(meta).toMatchObject({ actor: "server", contract: 1, branch: "main", config: { statuses: ["open", "in-progress", "review", "closed", "wontfix"] } });
+    expect((await fetch(`${url}../etc/passwd`)).status).toBe(404);
+  });
+
+  test("defences: Host allowlist, Origin check, JSON-only writes, body limit", async () => {
+    const r = project();
+    const { url } = await serve(r, ["--allow-host", "tkt.example"]);
+    const port = Number(new URL(url).port);
+    expect(await rawGet(port, "/api/meta", `127.0.0.1:${port}`)).toBe(200);
+    expect(await rawGet(port, "/api/meta", `localhost:${port}`)).toBe(200);
+    expect(await rawGet(port, "/api/meta", "tkt.example")).toBe(200);
+    expect(await rawGet(port, "/api/meta", "tkt.example:443")).toBe(200);
+    expect(await rawGet(port, "/api/meta", "evil.example")).toBe(403); // DNS rebinding
+    expect(await rawGet(port, "/", "attacker.test:80")).toBe(403);
+
+    const create = { fields: { title: "x" } };
+    expect((await send(`${url}api/tickets`, "POST", create, { origin: "https://evil.example" })).status).toBe(403);
+    expect((await send(`${url}api/tickets`, "POST", create, { origin: "https://tkt.example" })).status).toBe(201);
+    const form = await fetch(`${url}api/tickets`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify(create) });
+    expect(form.status).toBe(415); // a cross-site form or no-preflight fetch cannot write
+    expect(form.headers.get("access-control-allow-origin")).toBeNull();
+    const big = await send(`${url}api/tickets`, "POST", { fields: { title: "x" }, description: "a".repeat(1_100_000) });
+    expect(big.status).toBe(413);
+  });
+
+  test("API: create, read with timeline, conditional update (409 with changes), comments, errors", async () => {
+    const r = project();
+    const { url } = await serve(r);
+    const c = await send(`${url}api/tickets`, "POST", { fields: { title: "Web bug", component: "auth" }, sets: { labels: ["mobile"] }, description: "steps" });
+    expect(c.status).toBe(201);
+    const { id, rev, path } = await c.json();
+    expect(path).toContain(`/.tickets/`);
+
+    const t = await (await fetch(`${url}api/tickets/${id}`)).json();
+    expect(t).toMatchObject({ id, rev, fields: { title: "Web bug", component: "Auth", status: "open", reporter: "server" }, sets: { labels: ["mobile"] } });
+    expect(t.timeline.map((e: any) => e.op)).toEqual(["create"]);
+
+    const list = await (await fetch(`${url}api/tickets?status=open&label=mobile`)).json();
+    expect(list.tickets.map((x: any) => x.id)).toEqual([id]);
+    expect(list.cursor).toMatch(/^[0-9a-f]+:\d+$/);
+    expect((await (await fetch(`${url}api/tickets?status=closed`)).json()).tickets).toEqual([]);
+
+    const u = await send(`${url}api/tickets/${id}`, "PATCH", { set: { status: "review" }, add: { labels: ["regression"] } }, { "if-match": `"${rev}"` });
+    expect(u.status).toBe(200);
+    await ok(r, ["comment", id, "meanwhile"], { actor: "bob" });
+    const stale = await send(`${url}api/tickets/${id}`, "PATCH", { set: { status: "closed" } }, { "if-match": `"${rev}"` });
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).changes.map((x: any) => [x.actor, x.op])).toEqual([["server", "update"], ["bob", "comment"]]);
+    expect((await send(`${url}api/tickets/${id}`, "PATCH", { description: "no rev" })).status).toBe(400);
+    expect((await send(`${url}api/tickets/${id}`, "PATCH", { set: { status: "bogus" } })).status).toBe(400);
+    expect((await send(`${url}api/tickets/${id}`, "PATCH", { if: { status: "open" }, set: { priority: "P0" } })).status).toBe(409);
+
+    const cm = await send(`${url}api/tickets/${id}/comments`, "POST", { body: "from the web" });
+    expect(cm.status).toBe(201);
+    const after = await ok(r, ["show", id]);
+    expect(after.fields.status).toBe("review");
+    expect(after.sets.labels).toEqual(["mobile", "regression"]);
+    expect(after.comments.map((x: any) => [x.actor, x.body])).toEqual([["bob", "meanwhile"], ["server", "from the web"]]);
+
+    expect((await fetch(`${url}api/tickets/20261208-00000000`)).status).toBe(404);
+    expect((await send(`${url}api/tickets`, "POST", { fields: { title: "" } })).status).toBe(400);
+    expect((await send(`${url}api/tickets`, "POST", { fields: { nope: "1", title: "x" } })).status).toBe(400);
+    expect((await fetch(`${url}api/nothing`)).status).toBe(404);
+  });
+
+  test("--actor-header: writes are recorded as the proxy's user; without the header, as the server", async () => {
+    const r = project();
+    const { url } = await serve(r, ["--actor-header", "X-Remote-User"]);
+    const a = await (await send(`${url}api/tickets`, "POST", { fields: { title: "a" } }, { "x-remote-user": "Dana Lee" })).json();
+    const b = await (await send(`${url}api/tickets`, "POST", { fields: { title: "b" } })).json();
+    expect((await ok(r, ["show", a.id])).reporter).toBe("dana_lee");
+    expect((await ok(r, ["log", a.id]))[0].actor).toBe("dana_lee");
+    expect((await ok(r, ["log", b.id]))[0].actor).toBe("server");
+    expect((await (await fetch(`${url}api/meta`, { headers: { "x-remote-user": "Dana Lee" } })).json()).actor).toBe("dana_lee");
+  });
+
+  test("events: changes from other processes and worktrees arrive; a rebuild sends reset", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    commitAll(r, "ticket");
+    const wt = worktree(r, "agent-1");
+    const { url } = await serve(r);
+    const res = await fetch(`${url}api/events`);
+    expect(res.headers.get("content-type")).toBe("text/event-stream");
+    const reader = res.body!.getReader();
+    let buf = "";
+    const until = async (pred: (s: string) => boolean, ms = 8000) => {
+      const end = Date.now() + ms;
+      while (!pred(buf) && Date.now() < end) {
+        const chunk = await Promise.race([reader.read(), Bun.sleep(end - Date.now()).then(() => null)]);
+        if (chunk && chunk.value) buf += new TextDecoder().decode(chunk.value);
+      }
+      return pred(buf);
+    };
+    await ok(wt, ["comment", id, "from a worktree"], { actor: "agent-1" });
+    expect(await until((s) => s.includes('"op":"comment"'))).toBe(true);
+    const msg = buf.split("\n\n").find((m) => m.includes('"op":"comment"'))!;
+    expect(msg).toMatch(/^id: [0-9a-f]+:\d+$/m);
+    expect(JSON.parse(/^data: (.*)$/m.exec(msg)![1]!)).toMatchObject({ ticket: id, kind: "add", actor: "agent-1", op: "comment" });
+
+    // Reconnecting with Last-Event-ID resumes after that message: nothing is missed or repeated.
+    const lastId = /^id: (.*)$/m.exec(msg)![1]!;
+    await ok(r, ["comment", id, "while away"], { actor: "bob" });
+    const again = await fetch(`${url}api/events`, { headers: { "last-event-id": lastId } });
+    const r2 = again.body!.getReader();
+    let buf2 = "";
+    for (const end = Date.now() + 5000; !buf2.includes("while") && !buf2.includes('"actor":"bob"') && Date.now() < end;) {
+      const chunk = await Promise.race([r2.read(), Bun.sleep(500).then(() => null)]);
+      if (chunk && chunk.value) buf2 += new TextDecoder().decode(chunk.value);
+    }
+    expect(buf2).toContain('"actor":"bob"');
+    expect(buf2).not.toContain('"actor":"agent-1"');
+    r2.cancel();
+
+    await ok(r, ["sync", "--rebuild"]);
+    expect(await until((s) => s.includes("event: reset"))).toBe(true);
+    reader.cancel();
+  }, 30_000);
+
+  test("busy: 503 with Retry-After when the write lock is held", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    const { url } = await serve(r, [], { TKT_BUSY_TIMEOUT_MS: "300" });
+    const holder = Bun.spawn([process.execPath, DRIVER, "hold-lock", "2500"], { cwd: r, stdout: "pipe", stderr: "pipe" });
+    const reader = holder.stdout.getReader();
+    for (let got = ""; !got.includes("locked");) got += new TextDecoder().decode((await reader.read()).value);
+    const res = await send(`${url}api/tickets/${id}/comments`, "POST", { body: "x" });
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("1");
+    await holder.exited;
+  }, 20_000);
+
+  test("SIGTERM stops it cleanly", async () => {
+    const { proc } = await serve(project());
+    proc.kill("SIGTERM" as any);
+    expect(await proc.exited).toBe(0);
+  });
+});

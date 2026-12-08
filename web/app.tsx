@@ -1,0 +1,683 @@
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+
+// The tkt web interface (docs/tkt-v2-spec.md §6.3): board, list, ticket and
+// new-ticket pages over the HTTP API. Routing is in the URL hash and every
+// request path is relative, so the page works under any proxy prefix.
+// Ticket text is only ever inserted as text (React escapes it); links in it
+// are made clickable, markdown is not rendered.
+
+// ── Types (the contract's JSON shapes, docs/factory-contract.md §5.3) ──────
+
+interface Workflow { claimable: string[]; claimed: string; released: string; done: string[] }
+interface Meta {
+  project: { name: string }; version: string; actor: string; branch: string; worktree: string; uncommitted: number | null;
+  config: {
+    types: string[]; statuses: string[]; severities: string[]; priorities: string[]; components: string[];
+    labels: string[]; environments: string[]; team: string[]; defaults: Record<string, string>; workflow: Workflow;
+  };
+}
+interface Item {
+  id: string; rev: number; fields: Record<string, string>; sets: Record<string, string[]>;
+  conflicts: string[]; unmerged: boolean; created_at: string; updated_at: string;
+}
+interface Provenance { event: string; actor: string; at: string; branches: string[]; here: boolean }
+interface Alternative { value: string; actor: string; event: string; branches: string[] }
+interface Entry {
+  event: string; at: string; actor: string; op: string; set: Record<string, string>;
+  add: Record<string, string[]>; remove: Record<string, string[]>; body: string; body_is?: string; branches: string[]; here: boolean;
+}
+interface Ticket {
+  id: string; rev: number; fields: Record<string, string>; sets: Record<string, string[]>; reporter: string;
+  created_at: string; updated_at: string; written_by: Record<string, Provenance>; conflicts: Record<string, Alternative[]>;
+  warnings: string[]; timeline: Entry[];
+}
+interface Change { rev: number; actor: string | null; op: string | null; summary: string }
+type Scope = "live" | "branch";
+
+// ── API ─────────────────────────────────────────────────────────────────────
+
+class ApiError extends Error {
+  constructor(public status: number, message: string, public changes: Change[] = []) { super(message); }
+}
+
+async function call<T>(method: string, path: string, body?: unknown, rev?: number): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (rev !== undefined) headers["if-match"] = `"${rev}"`;
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, data.error ?? res.statusText, data.changes ?? []);
+  return data as T;
+}
+
+function explain(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.status === 409) {
+      const what = e.changes.map((c) => `${c.actor ?? "?"} ${c.op ?? ""} ${c.summary}`.trim()).join("; ");
+      return `Someone changed this meanwhile${what ? `: ${what}` : ""}. Nothing was saved; the page now shows the latest state.`;
+    }
+    if (e.status === 503) return "tkt is busy (another write holds the lock). Nothing was saved; try again.";
+    return e.message;
+  }
+  return String((e as Error)?.message ?? e);
+}
+
+// ── Small helpers ───────────────────────────────────────────────────────────
+
+const when = (iso: string) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+/** Text with clickable links; everything else stays text. */
+function Text({ text }: { text: string }) {
+  const parts = text.split(/(https?:\/\/[^\s<>"'()]+)/g);
+  return <>{parts.map((p, i) => (i % 2 ? <a key={i} href={p} target="_blank" rel="noopener noreferrer">{p}</a> : <Fragment key={i}>{p}</Fragment>))}</>;
+}
+
+function Branches({ branches, here }: { branches: string[]; here: boolean }) {
+  if (here) return null;
+  return <span className="badge unmerged" title="Not merged into this checkout yet">⎇ {branches.join(", ") || "elsewhere"}</span>;
+}
+
+function useHash(): string[] {
+  const read = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  const [parts, setParts] = useState(read);
+  useEffect(() => {
+    const on = () => setParts(read());
+    addEventListener("hashchange", on);
+    return () => removeEventListener("hashchange", on);
+  }, []);
+  return parts;
+}
+
+function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
+  const [v, setV] = useState<T>(() => {
+    try { const s = localStorage.getItem(`tkt.${key}`); return s === null ? initial : JSON.parse(s); } catch { return initial; }
+  });
+  const set = useCallback((x: T) => { setV(x); try { localStorage.setItem(`tkt.${key}`, JSON.stringify(x)); } catch {} }, [key]);
+  return [v, set];
+}
+
+// ── App ─────────────────────────────────────────────────────────────────────
+
+type Conn = "connecting" | "live" | "reconnecting";
+
+function App() {
+  const route = useHash();
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [scope, setScope] = useStored<Scope>("scope", "live");
+  const [items, setItems] = useState<Item[]>([]);
+  const [conn, setConn] = useState<Conn>("connecting");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [bumps, setBumps] = useState<Record<string, { n: number; actor: string | null }>>({});
+  const [fatal, setFatal] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const loadMeta = useCallback(() => call<Meta>("GET", "api/meta").then(setMeta), []);
+  const loadList = useCallback(async () => {
+    const r = await call<{ cursor: string; tickets: Item[] }>("GET", `api/tickets?scope=${scope}`);
+    setItems(r.tickets);
+    return r.cursor;
+  }, [scope]);
+  const refresh = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => { loadList().catch(() => {}); loadMeta().catch(() => {}); }, 200);
+  }, [loadList, loadMeta]);
+
+  useEffect(() => { loadMeta().catch((e) => setFatal(explain(e))); }, [loadMeta]);
+
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let closed = false;
+    loadList().then((cursor) => {
+      if (closed) return;
+      es = new EventSource(`api/events?since=${encodeURIComponent(cursor)}`);
+      es.onopen = () => setConn("live");
+      es.onerror = () => setConn("reconnecting");
+      es.onmessage = (m) => {
+        const d = JSON.parse(m.data) as { ticket: string; actor: string | null };
+        setBumps((b) => ({ ...b, [d.ticket]: { n: (b[d.ticket]?.n ?? 0) + 1, actor: d.actor } }));
+        refresh();
+      };
+      es.addEventListener("reset", () => { setBumps((b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, { ...v, n: v.n + 1 }]))); refresh(); });
+    }).catch((e) => setFatal(explain(e)));
+    return () => { closed = true; es?.close(); };
+  }, [loadList, refresh]);
+
+  if (fatal) return <div className="fatal">Cannot reach tkt: {fatal}</div>;
+  if (!meta) return <div className="loading">Loading…</div>;
+
+  const page = route[0] ?? "";
+  let body: ReactNode;
+  if (page === "t" && route[1]) {
+    body = <TicketPage key={`${route[1]}:${scope}`} id={route[1]} scope={scope} meta={meta} bump={bumps[route[1]]} onSaved={refresh} />;
+  } else if (page === "new") {
+    body = <NewTicket meta={meta} onCreated={(id) => { refresh(); location.hash = `#/t/${id}`; }} />;
+  } else {
+    body = <Overview meta={meta} items={items} mode={page === "list" ? "list" : "board"} scope={scope} onSaved={refresh} setNotice={setNotice} />;
+  }
+
+  return (
+    <>
+      <header className="top">
+        <a className="brand" href="#/">{meta.project.name}</a>
+        <nav>
+          <a href="#/" className={page === "" ? "on" : ""}>Board</a>
+          <a href="#/list" className={page === "list" ? "on" : ""}>List</a>
+        </nav>
+        <div className="scope" role="group" aria-label="View">
+          <button className={scope === "live" ? "on" : ""} onClick={() => setScope("live")} title="Every worktree and unmerged branch on this machine">Live</button>
+          <button className={scope === "branch" ? "on" : ""} onClick={() => setScope("branch")} title="Only what is in this checkout">Branch: {meta.branch || "?"}</button>
+        </div>
+        <span className="spacer" />
+        {meta.uncommitted ? <span className="pill warn" title={`In ${meta.worktree}: commit them with git add .tickets`}>{meta.uncommitted} uncommitted ticket change(s)</span> : null}
+        <span className={`conn ${conn}`} title="Live updates">{conn === "live" ? "● live" : conn === "connecting" ? "○ connecting" : "○ reconnecting"}</span>
+        <span className="who" title="Changes you make are recorded as this actor">{meta.actor}</span>
+        <a className="button primary" href="#/new">New ticket</a>
+      </header>
+      {notice ? <div className="notice" role="status">{notice} <button onClick={() => setNotice(null)}>Dismiss</button></div> : null}
+      <main>{body}</main>
+    </>
+  );
+}
+
+// ── Board and list ──────────────────────────────────────────────────────────
+
+interface Filters { q: string; assignee: string; component: string; label: string; type: string; flags: string }
+const NO_FILTERS: Filters = { q: "", assignee: "", component: "", label: "", type: "", flags: "" };
+
+function applyFilters(items: Item[], f: Filters): Item[] {
+  const q = f.q.trim().toLowerCase();
+  return items.filter((i) =>
+    (!q || i.id.toLowerCase().includes(q) || (i.fields.title ?? "").toLowerCase().includes(q)) &&
+    (!f.assignee || (f.assignee === "\0" ? !i.fields.assignee : i.fields.assignee === f.assignee)) &&
+    (!f.component || i.fields.component === f.component) &&
+    (!f.type || i.fields.type === f.type) &&
+    (!f.label || (i.sets.labels ?? []).includes(f.label)) &&
+    (f.flags !== "conflicted" || i.conflicts.length > 0) &&
+    (f.flags !== "unmerged" || i.unmerged));
+}
+
+function FilterBar({ meta, items, f, set }: { meta: Meta; items: Item[]; f: Filters; set: (f: Filters) => void }) {
+  const c = meta.config;
+  const assignees = [...new Set([...c.team, ...items.map((i) => i.fields.assignee ?? "").filter(Boolean)])].sort();
+  const sel = (key: keyof Filters, label: string, values: string[], extra?: ReactNode) => (
+    <select aria-label={label} value={f[key]} onChange={(e) => set({ ...f, [key]: e.target.value })}>
+      <option value="">{label}: any</option>
+      {extra}
+      {values.map((v) => <option key={v} value={v}>{v}</option>)}
+    </select>
+  );
+  return (
+    <div className="filters">
+      <input type="search" placeholder="Search id or title" value={f.q} onChange={(e) => set({ ...f, q: e.target.value })} />
+      {sel("assignee", "Assignee", assignees, <option value={"\0"}>unassigned</option>)}
+      {sel("component", "Component", c.components)}
+      {sel("label", "Label", c.labels)}
+      {sel("type", "Type", c.types)}
+      <select aria-label="Show" value={f.flags} onChange={(e) => set({ ...f, flags: e.target.value })}>
+        <option value="">All tickets</option>
+        <option value="conflicted">⚠ Conflicted only</option>
+        <option value="unmerged">⎇ Not merged here only</option>
+      </select>
+      {JSON.stringify(f) !== JSON.stringify(NO_FILTERS) ? <button onClick={() => set(NO_FILTERS)}>Clear</button> : null}
+    </div>
+  );
+}
+
+function Badges({ item }: { item: Item }) {
+  return (
+    <>
+      {item.conflicts.length ? <span className="badge conflict" title={`Conflicted: ${item.conflicts.join(", ")}`}>⚠ {item.conflicts.join(", ")}</span> : null}
+      {item.unmerged ? <span className="badge unmerged" title="Some changes are not merged into this checkout yet">⎇ unmerged</span> : null}
+    </>
+  );
+}
+
+function Overview({ meta, items, mode, scope, onSaved, setNotice }: {
+  meta: Meta; items: Item[]; mode: "board" | "list"; scope: Scope; onSaved: () => void; setNotice: (s: string | null) => void;
+}) {
+  const [f, setF] = useStored<Filters>("filters", NO_FILTERS);
+  const shown = useMemo(() => applyFilters(items, f), [items, f]);
+  return (
+    <>
+      <FilterBar meta={meta} items={items} f={f} set={setF} />
+      {scope === "branch" ? <p className="hint">Showing only what is in this checkout ({meta.branch}). Switch to Live to include other worktrees and unmerged branches.</p> : null}
+      {mode === "board" ? <Board meta={meta} items={shown} onSaved={onSaved} setNotice={setNotice} /> : <ListTable meta={meta} items={shown} />}
+    </>
+  );
+}
+
+function Board({ meta, items, onSaved, setNotice }: { meta: Meta; items: Item[]; onSaved: () => void; setNotice: (s: string | null) => void }) {
+  const c = meta.config;
+  const [collapsed, setCollapsed] = useStored<Record<string, boolean>>("collapsed", Object.fromEntries(c.workflow.done.map((s) => [s, true])));
+  const [moving, setMoving] = useState<Record<string, string>>({}); // id → status shown while saving
+  const [over, setOver] = useState<string | null>(null);
+  const rank = (list: string[], v?: string) => { const k = list.indexOf(v ?? ""); return k < 0 ? 999 : k; };
+  const statuses = [...c.statuses, ...[...new Set(items.map((i) => i.fields.status ?? ""))].filter((s) => s && !c.statuses.includes(s))];
+
+  const drop = async (status: string, id: string) => {
+    setOver(null);
+    const item = items.find((i) => i.id === id);
+    if (!item || item.fields.status === status) return;
+    setMoving((m) => ({ ...m, [id]: status }));
+    try {
+      await call("PATCH", `api/tickets/${encodeURIComponent(id)}`, { set: { status } }, item.rev);
+      setNotice(null);
+    } catch (e) {
+      setNotice(`${id}: ${explain(e)}`);
+    } finally {
+      setMoving((m) => { const n = { ...m }; delete n[id]; return n; });
+      onSaved();
+    }
+  };
+
+  return (
+    <div className="board">
+      {statuses.map((s) => {
+        const cards = items.filter((i) => (moving[i.id] ?? i.fields.status) === s)
+          .sort((a, b) => rank(c.priorities, a.fields.priority) - rank(c.priorities, b.fields.priority) ||
+            rank(c.severities, a.fields.severity) - rank(c.severities, b.fields.severity) || a.created_at.localeCompare(b.created_at));
+        const closed = collapsed[s];
+        return (
+          <section key={s} className={`column ${over === s ? "over" : ""} ${closed ? "collapsed" : ""}`}
+            onDragOver={(e) => { e.preventDefault(); setOver(s); }} onDragLeave={() => setOver(null)}
+            onDrop={(e) => { e.preventDefault(); const id = e.dataTransfer.getData("text/plain"); if (id) drop(s, id); }}>
+            <h2>
+              <button className="link" onClick={() => setCollapsed({ ...collapsed, [s]: !closed })} title={closed ? "Show" : "Hide"}>{closed ? "▸" : "▾"}</button>
+              {s} <span className="count">{cards.length}</span>
+            </h2>
+            {closed ? null : cards.map((i) => (
+              <a key={i.id} href={`#/t/${encodeURIComponent(i.id)}`} className={`card ${moving[i.id] ? "saving" : ""}`} draggable
+                onDragStart={(e) => { e.dataTransfer.setData("text/plain", i.id); e.dataTransfer.effectAllowed = "move"; }}>
+                <div className="card-title">{i.fields.title || "(untitled)"}</div>
+                <div className="card-meta">
+                  <span className="id">{i.id}</span>
+                  {i.fields.priority ? <span className="pill">{i.fields.priority}</span> : null}
+                  {i.fields.severity ? <span className={`pill sev-${(i.fields.severity ?? "").toLowerCase()}`}>{i.fields.severity}</span> : null}
+                  {i.fields.assignee ? <span className="who">{i.fields.assignee}</span> : null}
+                </div>
+                <div className="card-meta">
+                  {(i.sets.labels ?? []).map((l) => <span key={l} className="chip">{l}</span>)}
+                  <Badges item={i} />
+                </div>
+              </a>
+            ))}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+const COLUMNS: [string, string][] = [
+  ["id", "ID"], ["title", "Title"], ["type", "Type"], ["status", "Status"], ["severity", "Severity"], ["priority", "Priority"],
+  ["component", "Component"], ["assignee", "Assignee"], ["labels", "Labels"], ["updated_at", "Updated"],
+];
+
+function ListTable({ meta, items }: { meta: Meta; items: Item[] }) {
+  const [sort, setSort] = useStored<{ key: string; dir: number }>("sort", { key: "priority", dir: 1 });
+  const c = meta.config;
+  const order: Record<string, string[]> = { status: c.statuses, severity: c.severities, priority: c.priorities };
+  const val = (i: Item, k: string): string | number => {
+    if (k === "id") return i.id;
+    if (k === "updated_at") return i.updated_at;
+    if (k === "labels") return (i.sets.labels ?? []).join(",");
+    const v = i.fields[k] ?? "";
+    if (order[k]) { const r = order[k]!.indexOf(v); return r < 0 ? 999 : r; }
+    return v.toLowerCase();
+  };
+  const rows = [...items].sort((a, b) => {
+    const x = val(a, sort.key), y = val(b, sort.key);
+    return (x < y ? -1 : x > y ? 1 : 0) * sort.dir || a.id.localeCompare(b.id);
+  });
+  return (
+    <table className="list">
+      <thead>
+        <tr>
+          <th />
+          {COLUMNS.map(([k, label]) => (
+            <th key={k}><button className="link" onClick={() => setSort({ key: k, dir: sort.key === k ? -sort.dir : 1 })}>
+              {label}{sort.key === k ? (sort.dir > 0 ? " ▴" : " ▾") : ""}</button></th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((i) => (
+          <tr key={i.id} onClick={() => { location.hash = `#/t/${encodeURIComponent(i.id)}`; }}>
+            <td className="marks"><Badges item={i} /></td>
+            <td className="id">{i.id}</td>
+            <td><a href={`#/t/${encodeURIComponent(i.id)}`}>{i.fields.title || "(untitled)"}</a></td>
+            {["type", "status", "severity", "priority", "component", "assignee"].map((k) => <td key={k}>{i.fields[k]}</td>)}
+            <td>{(i.sets.labels ?? []).map((l) => <span key={l} className="chip">{l}</span>)}</td>
+            <td className="when">{when(i.updated_at)}</td>
+          </tr>
+        ))}
+        {rows.length === 0 ? <tr><td colSpan={COLUMNS.length + 1} className="empty">No tickets match.</td></tr> : null}
+      </tbody>
+    </table>
+  );
+}
+
+// ── Ticket page ─────────────────────────────────────────────────────────────
+
+const FIELD_GRID: [string, string][] = [
+  ["status", "statuses"], ["type", "types"], ["severity", "severities"], ["priority", "priorities"],
+  ["component", "components"], ["environment", "environments"], ["assignee", "team"],
+];
+
+function TicketPage({ id, scope, meta, bump, onSaved }: {
+  id: string; scope: Scope; meta: Meta; bump?: { n: number; actor: string | null }; onSaved: () => void;
+}) {
+  const [t, setT] = useState<Ticket | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [stale, setStale] = useState<string | null>(null);
+  const [title, setTitle] = useState<string | null>(null);  // null: not editing
+  const [desc, setDesc] = useState<string | null>(null);
+  const [descBase, setDescBase] = useState("");             // the description the edit started from
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  const editing = title !== null || desc !== null;
+
+  const load = useCallback(async () => {
+    try {
+      setT(await call<Ticket>("GET", `api/tickets/${encodeURIComponent(id)}?scope=${scope}`));
+      setError(null);
+      setStale(null);
+    } catch (e) {
+      setError(explain(e));
+    }
+  }, [id, scope]);
+
+  useEffect(() => { load(); }, [load]);
+  const seen = useRef(bump?.n ?? 0);
+  useEffect(() => {
+    if (!bump || bump.n === seen.current) return;
+    seen.current = bump.n;
+    if (editing) setStale(`This ticket was just changed${bump.actor ? ` by ${bump.actor}` : ""}.`);
+    else load();
+  }, [bump, editing, load]);
+
+  const save = async (body: Record<string, unknown>, after?: () => void) => {
+    if (!t) return;
+    setBusy(true);
+    try {
+      await call("PATCH", `api/tickets/${encodeURIComponent(id)}`, body, t.rev);
+      setMsg(null);
+      after?.();
+    } catch (e) {
+      setMsg(explain(e));
+    } finally {
+      setBusy(false);
+      onSaved();
+      load();
+    }
+  };
+
+  const addComment = async () => {
+    if (!comment.trim()) return;
+    setBusy(true);
+    try {
+      await call("POST", `api/tickets/${encodeURIComponent(id)}/comments`, { body: comment });
+      setComment("");
+      setMsg(null);
+    } catch (e) {
+      setMsg(explain(e));
+    } finally {
+      setBusy(false);
+      onSaved();
+      load();
+    }
+  };
+
+  if (error) return <div className="page"><p className="error">{error}</p><a href="#/">Back to the board</a></div>;
+  if (!t) return <div className="loading">Loading…</div>;
+
+  const c = meta.config as unknown as Record<string, string[]>;
+  const pending = Object.entries(t.written_by).filter(([, p]) => !p.here);
+  const labelsLeft = meta.config.labels.filter((l) => !(t.sets.labels ?? []).includes(l));
+
+  return (
+    <div className="page ticket">
+      <div className="crumbs"><a href="#/">Board</a> / <span className="id">{t.id}</span> <span className="rev" title="Every change is checked against this">rev {t.rev}</span></div>
+      {stale ? <div className="notice">{stale} Your edit is kept. <button onClick={() => { setTitle(null); setDesc(null); load(); }}>Discard my edit and reload</button></div> : null}
+      {msg ? <div className="notice error" role="alert">{msg} <button onClick={() => setMsg(null)}>Dismiss</button></div> : null}
+
+      {title === null ? (
+        <h1 className="editable" onClick={() => setTitle(t.fields.title ?? "")} title="Click to edit">{t.fields.title || "(untitled)"}</h1>
+      ) : (
+        <div className="title-edit">
+          <input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setTitle(null); if (e.key === "Enter") save({ set: { title } }, () => setTitle(null)); }} />
+          <button className="primary" disabled={busy || !title.trim()} onClick={() => save({ set: { title } }, () => setTitle(null))}>Save</button>
+          <button onClick={() => setTitle(null)}>Cancel</button>
+        </div>
+      )}
+
+      {Object.keys(t.conflicts).length ? (
+        <section className="conflicts">
+          <h2>⚠ Conflicts</h2>
+          <p className="hint">These fields were changed differently in histories that met in a merge. Pick the value to keep.</p>
+          {Object.entries(t.conflicts).map(([f, alts]) => (
+            <div key={f} className="conflict">
+              <strong>{f}</strong>
+              {alts.map((a) => (
+                <div key={a.event} className="alt">
+                  <span className="value">{f === "description" ? `${a.value.slice(0, 80)}${a.value.length > 80 ? "…" : ""}` : a.value || "(empty)"}</span>
+                  <span className="by">{a.actor}, on {a.branches.join(", ") || "?"}</span>
+                  <button disabled={busy} onClick={() => save(f === "description" ? { description: a.value } : { set: { [f]: a.value } })}>Use this value</button>
+                </div>
+              ))}
+            </div>
+          ))}
+        </section>
+      ) : null}
+
+      {pending.length ? (
+        <p className="hint">⎇ Not merged into this checkout yet: {pending.map(([f, p]) => `${f} (${p.actor}, on ${p.branches.join(", ") || "?"})`).join("; ")}.</p>
+      ) : null}
+      {t.warnings.map((w) => <p key={w} className="hint warn">{w}</p>)}
+
+      <div className="grid">
+        {FIELD_GRID.map(([f, key]) => {
+          const cur = t.fields[f] ?? "";
+          const opts = [...new Set([...(c[key] ?? []), ...(cur ? [cur] : [])])];
+          return (
+            <label key={f}>
+              <span>{f}</span>
+              <select value={cur} disabled={busy} onChange={(e) => save({ set: { [f]: e.target.value } })}>
+                {f === "assignee" || f === "component" || !cur ? <option value="">—</option> : null}
+                {opts.map((o) => <option key={o} value={o}>{o}</option>)}
+              </select>
+            </label>
+          );
+        })}
+        <TextField label="affected_version" value={t.fields.affected_version ?? ""} disabled={busy} onSave={(v) => save({ set: { affected_version: v } })} />
+        <label><span>reporter</span><span className="static">{t.reporter}</span></label>
+        <label><span>created</span><span className="static">{when(t.created_at)}</span></label>
+        <label><span>updated</span><span className="static">{when(t.updated_at)}</span></label>
+      </div>
+
+      <div className="sets">
+        <span className="label">labels</span>
+        {(t.sets.labels ?? []).map((l) => (
+          <span key={l} className="chip">{l} <button className="x" aria-label={`Remove ${l}`} disabled={busy} onClick={() => save({ remove: { labels: [l] } })}>×</button></span>
+        ))}
+        {labelsLeft.length ? (
+          <select aria-label="Add label" value="" disabled={busy} onChange={(e) => e.target.value && save({ add: { labels: [e.target.value] } })}>
+            <option value="">+ label</option>
+            {labelsLeft.map((l) => <option key={l} value={l}>{l}</option>)}
+          </select>
+        ) : null}
+      </div>
+      <DependsOn t={t} busy={busy} save={save} />
+
+      <section className="description">
+        <h2>Description {desc === null ? <button className="link" onClick={() => { setDescBase(t.fields.description ?? ""); setDesc(t.fields.description ?? ""); }}>Edit</button> : null}</h2>
+        {desc === null ? (
+          t.fields.description ? <div className="text"><Text text={t.fields.description} /></div> : <p className="empty">No description.</p>
+        ) : (
+          <>
+            <textarea rows={12} autoFocus value={desc} onChange={(e) => setDesc(e.target.value)} />
+            {(t.fields.description ?? "") !== descBase ? (
+              <div className="notice">
+                Someone else changed the description since you started editing. Saving replaces it with yours. Their version:
+                <div className="text"><Text text={t.fields.description ?? ""} /></div>
+                <div className="row">
+                  <button onClick={() => setDesc(null)}>Discard mine, keep theirs</button>
+                  <button onClick={() => setDescBase(t.fields.description ?? "")}>I have merged it into mine</button>
+                </div>
+              </div>
+            ) : null}
+            <div className="row">
+              <button className="primary" disabled={busy} onClick={() => save({ description: desc }, () => setDesc(null))}>Save</button>
+              <button onClick={() => setDesc(null)}>Cancel</button>
+              <span className="hint">Saved only if nobody changed the ticket since you opened it (rev {t.rev}).</span>
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="timeline">
+        <h2>History</h2>
+        <Timeline entries={t.timeline} />
+        <div className="comment-box">
+          <textarea rows={4} placeholder="Add a comment" value={comment} onChange={(e) => setComment(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) addComment(); }} />
+          <div className="row">
+            <button className="primary" disabled={busy || !comment.trim()} onClick={addComment}>Comment</button>
+            <span className="hint">as {meta.actor}. Comments never conflict.</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function TextField({ label, value, disabled, onSave }: { label: string; value: string; disabled: boolean; onSave: (v: string) => void }) {
+  const [v, setV] = useState(value);
+  useEffect(() => setV(value), [value]);
+  return (
+    <label>
+      <span>{label}</span>
+      <input value={v} disabled={disabled} onChange={(e) => setV(e.target.value)}
+        onBlur={() => v !== value && onSave(v)} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
+    </label>
+  );
+}
+
+function DependsOn({ t, busy, save }: { t: Ticket; busy: boolean; save: (b: Record<string, unknown>) => void }) {
+  const [add, setAdd] = useState("");
+  const deps = t.sets.depends_on ?? [];
+  return (
+    <div className="sets">
+      <span className="label">depends on</span>
+      {deps.map((d) => (
+        <span key={d} className="chip"><a href={`#/t/${encodeURIComponent(d)}`}>{d}</a> <button className="x" aria-label={`Remove ${d}`} disabled={busy} onClick={() => save({ remove: { depends_on: [d] } })}>×</button></span>
+      ))}
+      <input className="small" placeholder="ticket id" value={add} onChange={(e) => setAdd(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && add.trim()) { save({ add: { depends_on: [add.trim()] } }); setAdd(""); } }} />
+    </div>
+  );
+}
+
+function Timeline({ entries }: { entries: Entry[] }) {
+  const last: Record<string, string> = {};
+  return (
+    <ol className="events">
+      {entries.map((e) => {
+        const changes: ReactNode[] = [];
+        for (const [k, v] of Object.entries(e.set)) {
+          const before = last[k];
+          changes.push(<li key={`s${k}`}><b>{k}</b>{before !== undefined && e.op !== "create" && e.op !== "migrate" ? <> {before || "—"} →</> : ":"} {v || "—"}</li>);
+          last[k] = v;
+        }
+        for (const [k, xs] of Object.entries(e.add)) for (const x of xs) changes.push(<li key={`a${k}${x}`}>+ {k} <span className="chip">{x}</span></li>);
+        for (const [k, xs] of Object.entries(e.remove)) for (const x of xs) changes.push(<li key={`r${k}${x}`}>− {k} <span className="chip">{x}</span></li>);
+        if (e.body_is) changes.push(<li key="d">{e.op === "create" || e.op === "migrate" ? "wrote" : "rewrote"} the {e.body_is}</li>);
+        return (
+          <li key={e.event} className={`event op-${e.op} ${e.here ? "" : "elsewhere"}`}>
+            <div className="head">
+              <span className="who">{e.actor}</span> <span className="op">{e.op}</span> <span className="when">{when(e.at)}</span> <Branches branches={e.branches} here={e.here} />
+            </div>
+            {changes.length ? <ul className="changes">{changes}</ul> : null}
+            {e.body && !e.body_is ? <div className="text"><Text text={e.body} /></div> : null}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+// ── New ticket ──────────────────────────────────────────────────────────────
+
+function NewTicket({ meta, onCreated }: { meta: Meta; onCreated: (id: string) => void }) {
+  const c = meta.config;
+  const d = c.defaults;
+  const [f, setF] = useState<Record<string, string>>({
+    title: "", type: d.type ?? c.types[0] ?? "", severity: d.severity ?? "", priority: d.priority ?? "",
+    component: "", environment: d.environment ?? "", assignee: "", affected_version: "",
+  });
+  const [labels, setLabels] = useState<string[]>([]);
+  const [description, setDescription] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const select = (k: string, values: string[], blank = false) => (
+    <label><span>{k}</span>
+      <select value={f[k]} onChange={set(k)}>
+        {blank ? <option value="">—</option> : null}
+        {values.map((v) => <option key={v} value={v}>{v}</option>)}
+      </select>
+    </label>
+  );
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const fields = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== ""));
+      const r = await call<{ id: string }>("POST", "api/tickets", { fields, sets: { labels }, description });
+      onCreated(r.id);
+    } catch (e) {
+      setError(explain(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="page new">
+      <h1>New ticket</h1>
+      {error ? <div className="notice error" role="alert">{error}</div> : null}
+      <label className="wide"><span>title *</span><input autoFocus value={f.title} onChange={set("title")} /></label>
+      <div className="grid">
+        {select("type", c.types)}
+        {select("severity", c.severities)}
+        {select("priority", c.priorities)}
+        {select("component", c.components, true)}
+        {select("environment", c.environments)}
+        {select("assignee", c.team, true)}
+        <label><span>affected_version</span><input value={f.affected_version} onChange={set("affected_version")} /></label>
+      </div>
+      <div className="sets">
+        <span className="label">labels</span>
+        {c.labels.map((l) => (
+          <label key={l} className="check">
+            <input type="checkbox" checked={labels.includes(l)} onChange={(e) => setLabels(e.target.checked ? [...labels, l] : labels.filter((x) => x !== l))} /> {l}
+          </label>
+        ))}
+      </div>
+      <label className="wide"><span>description</span><textarea rows={10} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+      <div className="row">
+        <button className="primary" disabled={busy || !f.title?.trim() || !f.type} onClick={submit}>Create</button>
+        <a href="#/">Cancel</a>
+        <span className="hint">Recorded as {meta.actor}, as an uncommitted file in {meta.worktree}.</span>
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<App />);

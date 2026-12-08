@@ -4,18 +4,23 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "build": "bun build src/cli.ts --compile --outfile bin/tkt",
+    "build": "bun scripts/build-web.ts --force && bun build src/cli.ts --compile --outfile bin/tkt",
+    "build:web": "bun scripts/build-web.ts --force",
     "dev": "bun run src/cli.ts",
     "installer": "bash build-installer.sh"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "@types/react": "19",
+    "@types/react-dom": "19"
   },
   "peerDependencies": {
     "typescript": "^5"
   },
   "dependencies": {
     "@types/js-yaml": "^4.0.9",
-    "js-yaml": "^4.1.1"
+    "js-yaml": "^4.1.1",
+    "react": "19",
+    "react-dom": "19"
   }
 }

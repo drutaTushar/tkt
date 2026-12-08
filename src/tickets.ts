@@ -8,7 +8,7 @@ import { EVENT_ID_RE, STREAM_RE, actorSlug, isoFromTs, newStreamId, type EventDr
 import type { Folded } from "./ledger/fold";
 import type { Worktree } from "./ledger/git";
 import {
-  Ledger, LedgerBusy, LedgerConflict, LedgerError, type Changes, type Conditions, type FeedRow, type Scope, type StreamView,
+  Ledger, LedgerBusy, LedgerConflict, LedgerError, type ChangeSince, type Changes, type Conditions, type FeedRow, type Scope, type StreamView,
 } from "./ledger/ledger";
 
 // ── Tickets on the ledger (docs/tkt-v2-spec.md §2) ────────────────────────
@@ -127,6 +127,36 @@ export class Tickets {
     this.ledger.close();
   }
 
+  /** Actor for writes made inside withActor (the web server's per-request actor). */
+  private writeAs: string | null = null;
+
+  /** Run fn with writes recorded as `actor` (null: this process's actor). */
+  withActor<T>(actor: string | null, fn: () => T): T {
+    const prev = this.writeAs;
+    this.writeAs = actor ? actorSlug(actor) : null;
+    try {
+      return fn();
+    } finally {
+      this.writeAs = prev;
+    }
+  }
+
+  /** Who the next write is recorded as. */
+  get writer(): string {
+    return this.writeAs ?? this.actor;
+  }
+
+  private append(stream: string, draft: EventDraft, cond: Conditions = {}) {
+    return this.writeAs
+      ? this.ledger.appendAs(stream, draft, { actor: this.writeAs, at: Date.now() }, cond)
+      : this.ledger.append(stream, draft, cond);
+  }
+
+  /** Conditions of a write that turned out to have nothing to write: same answers as the ledger's. */
+  private checkConditions(t: Ticket, cond: Conditions): void {
+    checkConditionsOf(t, cond, (rev) => this.ledger.changesSince(t.id, rev));
+  }
+
   private pending = new Set<string>();
   private rendering = false;
 
@@ -232,7 +262,7 @@ export class Tickets {
     for (let attempt = 0; ; attempt++) {
       const id = newStreamId();
       try {
-        return written(guard(() => this.ledger.append(id, draft, { create: true })));
+        return written(guard(() => this.append(id, draft, { create: true })));
       } catch (e) {
         if (!(e instanceof TktError && e.code === EXIT.CONFLICT) || attempt >= 5) throw e;
       }
@@ -282,17 +312,17 @@ export class Tickets {
     if (nothing) {
       // Nothing to write, so no lock is needed; still report a failed condition,
       // so that "no change" never hides that the ticket moved on.
-      checkConditions(cur, cond);
+      this.checkConditions(cur, cond);
       return { id, rev: cur.rev, event: null, path: null, changed: false };
     }
-    return written(guard(() => this.ledger.append(id, draft, cond)));
+    return written(guard(() => this.append(id, draft, cond)));
   }
 
   comment(id: string, body: string): WriteResult {
     this.checkActor();
     checkId(id);
     if (!body.trim()) throw new TktError("A comment needs some text.");
-    return written(guard(() => this.ledger.append(id, { op: "comment", body })));
+    return written(guard(() => this.append(id, { op: "comment", body })));
   }
 
   /** Assign to the caller and set workflow.claimed. Idempotent for the current holder. */
@@ -300,7 +330,7 @@ export class Tickets {
     this.checkActor();
     const cur = this.mustGet(id);
     const from = opts.from === undefined ? undefined : actorSlug(opts.from);
-    if (cur.fields.assignee === this.actor && !cur.conflicts.assignee && opts.ifRev === undefined) {
+    if (cur.fields.assignee === this.writer && !cur.conflicts.assignee && opts.ifRev === undefined) {
       return { id, rev: cur.rev, event: null, path: null, changed: false };
     }
     const cond: Conditions = {
@@ -308,12 +338,12 @@ export class Tickets {
       ...(opts.ifRev !== undefined ? { ifRev: opts.ifRev } : {}),
     };
     try {
-      return written(guard(() => this.ledger.append(id, { op: "claim", set: { assignee: this.actor, status: this.wf.claimed } }, cond)));
+      return written(guard(() => this.append(id, { op: "claim", set: { assignee: this.writer, status: this.wf.claimed } }, cond)));
     } catch (e) {
       // A retry after an unknown outcome: if it is ours now, the claim did happen.
       if (e instanceof TktError && e.code === EXIT.CONFLICT && opts.ifRev === undefined) {
         const now = this.mustGet(id);
-        if (now.fields.assignee === this.actor && !now.conflicts.assignee) return { id, rev: now.rev, event: null, path: null, changed: false };
+        if (now.fields.assignee === this.writer && !now.conflicts.assignee) return { id, rev: now.rev, event: null, path: null, changed: false };
       }
       throw e;
     }
@@ -323,8 +353,8 @@ export class Tickets {
   release(id: string, opts: { from?: string } = {}): WriteResult {
     this.checkActor();
     checkId(id);
-    const holder = opts.from === undefined ? this.actor : actorSlug(opts.from);
-    return written(guard(() => this.ledger.append(id,
+    const holder = opts.from === undefined ? this.writer : actorSlug(opts.from);
+    return written(guard(() => this.append(id,
       { op: "release", set: { assignee: "", status: this.wf.released } }, { ifFields: { assignee: holder } })));
   }
 
@@ -381,7 +411,7 @@ export class Tickets {
   }
 
   private checkActor(): void {
-    if (this.wf.require_actor && !process.env.TKT_ACTOR?.trim()) {
+    if (this.wf.require_actor && !this.writeAs && !process.env.TKT_ACTOR?.trim()) {
       throw new TktError("TKT_ACTOR is not set, and this project requires it (workflow.require_actor). Set a unique name per agent.");
     }
   }
@@ -464,15 +494,20 @@ export function v1TicketFiles(ticketsDir: string): string[] {
   return out.sort();
 }
 
-function checkConditions(t: Ticket, cond: Conditions): void {
+function checkConditionsOf(t: Ticket, cond: Conditions, since: (rev: number) => ChangeSince[]): void {
   const problems: string[] = [];
-  if (cond.ifRev !== undefined && t.rev !== cond.ifRev) problems.push(`${t.id} is at rev ${t.rev}, you expected rev ${cond.ifRev}.`);
+  let changes: ChangeSince[] = [];
+  if (cond.ifRev !== undefined && t.rev !== cond.ifRev) {
+    changes = since(cond.ifRev);
+    problems.push(`${t.id} is at rev ${t.rev}, you expected rev ${cond.ifRev}.` +
+      (changes.length ? "\nChanges since then:\n" + changes.map((x) => `  rev ${x.rev}: ${x.actor ?? "?"} ${x.op ?? "?"} ${x.summary}`.trimEnd()).join("\n") : ""));
+  }
   for (const [f, want] of Object.entries(cond.ifFields ?? {})) {
     const wants = Array.isArray(want) ? want : [want];
     if (t.conflicts[f]) problems.push(`${t.id}: ${f} is conflicted; resolve it before a conditional write.`);
     else if (!wants.includes(fieldOf(t, f))) problems.push(`${t.id}: ${f} is "${fieldOf(t, f)}", you expected ${wants.map((w) => `"${w}"`).join(" or ")}.`);
   }
-  if (problems.length) throw new TktError(`Conflict: ${problems.join("\n")}`, EXIT.CONFLICT);
+  if (problems.length) throw new TktError(`Conflict: ${problems.join("\n")}`, EXIT.CONFLICT, changes);
 }
 
 function written(a: { stream: string; id: string; path: string; rev: number }): WriteResult {
