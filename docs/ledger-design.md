@@ -352,7 +352,7 @@ Indexing a branch costs what the branch *changed*, not the size of the ledger. A
 
 ## 10. Limits and open questions
 
-**Limits (accepted for now):**
+**Limits (accepted for now).** The user-facing list of every tkt limitation is [`limitations.md`](limitations.md); this section keeps the design reasoning.
 - **No lock across machines.** Conflicts between machines surface at merge time as flagged fields. Live claims across machines need a coordinator: the factory's job, for example a Durable Object.
 - **Uncommitted events live in one worktree.** Discarding them (`git clean`, `git stash -u`, `git reset --hard` after `git add`, or `git worktree remove --force`) removes them, reported in the feed. This is by design: files are the truth. Committed events survive while their branch exists (§5.1).
 - **Only `origin`, and only its default branch.** Other remotes, and other branches of `origin`, are not indexed: stale remote branches would keep abandoned work live. They could become opt-in.

@@ -299,6 +299,8 @@ Each guarantee holds when §3 and §9 are respected. The tests named are in `tes
 
 ## 10. Limitations that matter for factory operation
 
+These are the limits a factory must design around. The complete list, including the ones that matter less to factories, is [`limitations.md`](limitations.md).
+
 | Limitation | Consequence | What the factory does |
 |---|---|---|
 | **No lock across machines.** | Double claims are possible across machines. They are detected only when branches meet. | One coordinator or external leases (P8). |

@@ -1,0 +1,131 @@
+# tkt limitations
+
+This is the complete list of what tkt v2 does not do, does only partly, or does in a way that can surprise you. Each entry says what happens and what to do about it.
+
+Who should read what:
+- **Everyone:** §1–§5.
+- **Running agents (a factory):** all of it, together with [`factory-contract.md`](factory-contract.md). That contract turns the factory-relevant limits into rules (§3 setup, §7 protocols) and states the measured scale (§11).
+- **Changing tkt:** also the design reasoning in [`ledger-design.md`](ledger-design.md) §10.
+
+When you find a new limitation, add it here, in the same change as the code or test that revealed it.
+
+---
+
+## 1. Several machines, several clones
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **No lock across machines.** Locking covers one repository on one machine. | Two machines can both claim the same ticket and both succeed. The double claim shows up only when their histories meet: after `git fetch` (if one pushed to `origin`'s default branch) or at merge. It then appears as a *conflicted* `assignee`. | Issue claims from one coordinator machine, or hold leases in an external service ([contract](factory-contract.md) P8). Watch `tkt list --conflicted` after each fetch. |
+| **A separate clone is a separate repository,** even on the same machine. | Each clone has its own lock, live view and change feed. Two clones on one machine behave like two machines. | Run all agents of one machine in worktrees of **one** clone (`git worktree add`) ([contract](factory-contract.md) S1). |
+| **Concurrent edits are merged, not prevented, across machines.** | After a merge, a field written differently on both sides is *conflicted*: `show` lists every value, and the first one is shown as current. Comments and labels from both sides are all kept. | Any new write to the field resolves it. Conditional writes (`--if`) on a conflicted field are refused until it is resolved. |
+| **Other machines' work is invisible until fetched,** and then only on `origin`'s default branch. | Teammates' pushed but unmerged branches, other remotes and other branches of `origin` are never shown. | Merge (or pull) to see them. Name the remote `origin` ([contract](factory-contract.md) S4). |
+| **The change feed is local to the machine.** | Another machine's changes appear as feed rows only when they arrive here (fetch, pull, merge), timed by their arrival. | Treat the feed as a local signal. The global history is `git log`. |
+
+## 2. One machine: what writes see
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **A write builds on the whole live view,** including other worktrees' uncommitted and unmerged changes. | On one machine, writes never conflict: a later write simply replaces an earlier value, even one you never saw. | Pass `--if-rev <rev you read>` (or `--if field=value`) whenever a change depends on what you read. Exit code 3 means it changed. |
+| **`--labels a,b` replaces the whole list,** as the live view shows it. | It removes labels that another worktree has just added. | Use `--add-label` / `--remove-label`, which touch only the named labels. |
+| **`--description` replaces the whole description.** There is no merging of description edits. | Two machines editing it both keep their text; after merge the description is conflicted. On one machine, the later write wins. | `--description` requires `--if-rev`. Prefer comments for additions. |
+| **One write lock per repository.** | Writes are serialized: about 30–60 ms each with 1–8 worktrees, so roughly 15–30 writes per second for everyone together. A writer waits up to 15 s for the lock, then gives up with exit code 5 (nothing written). | Retry with backoff. `TKT_BUSY_TIMEOUT_MS` changes the wait. |
+| **No multi-ticket atomic command.** | Each command changes one ticket. The ledger supports all-or-nothing batches, but the CLI does not expose them. | Ask for `tkt batch` when a workflow needs one. |
+
+## 3. What the live view shows
+
+The live view (the default for every read) combines every worktree on the machine, the local branches nobody has checked out, and `origin`'s default branch.
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **It is a prediction of the merge,** not what is merged. | A ticket closed on an unmerged branch shows as closed everywhere, marked "not merged here" (`here: false`, `⎇` in lists). | To know what is merged, read `show --branch` / `list --branch` in the main checkout, or check `written_by.<field>.here` ([contract](factory-contract.md) P4). |
+| **Squash-merged branches stay in the live view until deleted.** | git cannot tell that a squash merge contains the branch, so the branch keeps contributing its events. The state is the same, but a later revert of the squash commit has no effect while the branch exists. | Delete branches after merging them. |
+| **Deleting a branch withdraws its unmerged changes,** including a claim. | Intended ("abandon this work"), but deleting a branch by mistake makes its ticket changes disappear from the live view. | Recover the branch (`git reflog`); its events come back. |
+| **Branches that share no history with yours** contribute every ticket event they contain. | Rare (unrelated histories). | None needed. |
+| **Partial clones:** event files whose contents were not downloaded are skipped, with a warning. tkt never fetches. | Some changes are missing from the live view. | Fetch the missing objects, or use a full clone. |
+
+## 4. Uncommitted work and the record in git
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **An uncommitted event exists only as a file in one worktree.** | `git clean`, `git stash -u`, `git reset --hard` (after `git add`) and `git worktree remove --force` delete it. The change disappears from the live view, with `remove` rows in the feed. Verified: `git checkout -- .tickets` and plain `git stash` keep untracked event files. | Commit ticket changes with the code they belong to before cleaning up. |
+| **A partial `git add` can split a batch,** and a raw-file reader can see part of one. All-or-nothing holds only for tkt's own readers. | Half of a multi-ticket change committed. | Always `git add .tickets` (the whole directory). |
+| **Hand edits to event files are not detected,** unless the same event also exists elsewhere with different contents. | Silent corruption of history. | Never create, edit, rename or delete files under `.tickets/<shard>/` by hand; always use tkt. `tkt config validate` catches unparsable files. |
+| **Nothing is ever deleted or rewritten.** Every action adds one small file. | 10,000 tickets × 10 actions = 100,000 files. git copes; the scan cost depends on ticket directories, not files. | Packing old tickets is a possible future addition, not built. |
+| **No ticket deletion, id change, or comment editing.** | A mistaken ticket can only be closed (`wontfix`); a wrong comment can only be corrected by another comment. | Deliberate: the record is append-only. Removing a ticket's directory with `git rm` works but erases its history from then on. |
+| **Text is normalised when stored.** | Trailing whitespace and leading blank lines are removed from descriptions and comments; CRLF becomes LF. | None needed; noted so nobody is surprised by a missing final newline. |
+
+## 5. Identity, values and validation
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **`TKT_ACTOR` is not authenticated.** | Any process can record any name. tkt identities are labels on events, not security principals. git's commit author is separate. | Trust comes from who can write to the repository. A factory assigns one distinct `TKT_ACTOR` per agent. |
+| **Without `TKT_ACTOR`, every write records as `$USER`.** | Several agents become one actor, and claims cannot tell them apart. | Set `workflow.require_actor: true` so writes without it fail. |
+| **Actor names are slugged:** lowercased, characters outside `a-z 0-9 . _ -` become `_`, 32 characters at most. | "Alice Smith" is recorded as `alice_smith`. Two different names can produce the same slug. | Use short, distinct, already-slugged names. |
+| **Values are checked against the writer's `config.yml` only.** Reads never reject a value. | A branch with a different config can bring in a status, component or label the current config does not know. Shown as-is. | `tkt config validate` lists them. Write a valid value to fix one. |
+| **Only known fields can be updated.** | Extra fields brought in by `tkt migrate` (unknown v1 keys) are shown by `show`, `list --json` and kept in the record, but `tkt update` cannot change them. | Ask for a generic `--set key=value` if you need it. |
+| **Ticket ids have 32 random bits per day.** | Two machines creating more than about 100 tickets a day each risk a collision, about 1 in a million per day at that rate. A collision is detected (a warning about "independent starts"), not prevented. | At high volume, create tickets from one machine. |
+| **Clocks matter only for display.** | A machine whose clock is far ahead drags the timestamps of later events forward with it. The order stays correct. There is no warning for future-dated events. | Keep clocks in sync (NTP). |
+
+## 6. Revs, conditions and the change feed
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **A rev is local to one machine's live index.** | Revs from different machines cannot be compared. | Use revs only with the tkt on the machine where you read them. |
+| **`tkt sync --rebuild` changes every rev.** | An old `--if-rev` then fails with exit 3 (safe), and old feed cursors give exit 4. | Re-read after a rebuild. |
+| **Deleting the live store by hand restarts revs at 1.** | Unlike `--rebuild`, a recreated store can reuse a number, so an `--if-rev` read before the deletion could match by coincidence. | After deleting `<git-common-dir>/tkt/`, re-read before conditional writes. Prefer `tkt sync --rebuild`. |
+| **`--if` syntax limits.** | Values cannot contain `,` (it separates conditions) or `\|` (it separates alternatives). A condition on labels compares the whole comma-joined list. | Use `--if-rev` for anything more precise. |
+| **The feed grows without pruning,** and a rebuild starts a new epoch. | Long-running machines accumulate rows. A consumer with an old cursor gets exit 4 and must resynchronise. | `sync --rebuild` trims the feed (with a reset). Feed rows are hints: re-read before acting. |
+| **`changes --wait` polls.** | A write by tkt on the same machine is noticed within about 50 ms. A change made outside tkt (a `git pull`, a merge) is noticed within about a second. | None needed for agents; do not use it for sub-second coordination. |
+
+## 7. The rendered view (`.tickets/.view/`)
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **It is as fresh as the last tkt run or git hook** on this machine. Nothing refreshes it on a timer. | Agents reading the files may see stale state. | Act on it only with `--if-rev <rev in the file>` ([contract](factory-contract.md) P9). |
+| **Some git operations run no hook:** `git reset`, `git stash`, and committing a merge after resolving conflicts. | "Not merged here" sections stay outdated until the next tkt command or `tkt sync`. | Run `tkt sync` after these. |
+| **Hooks are installed per clone, and not always.** | `tkt init` installs them into `.git/hooks`. It does not touch hooks that are not its own, or a `core.hooksPath` directory (husky and similar); it prints the line to add instead. Clones do not inherit hooks. | Run `tkt init` once in every clone, and add the printed line where needed. |
+| **Hooks call the tkt that installed them.** | If that binary moves, the hook falls back to `tkt` on `PATH`, and otherwise does nothing (git is never affected). | Run `tkt init` again after moving tkt. |
+| **Other worktrees' copies are re-rendered only for tickets that change.** | A worktree's "not merged here" sections are fully recomputed only when it runs `tkt sync` (which the hooks do). | Normally invisible. Run `tkt sync` in a worktree whose files look wrong. |
+| **Rendering problems are only warnings.** | An unwritable `.view` directory leaves stale files; commands still succeed. | Fix permissions, then `tkt sync`. |
+
+## 8. Performance and scale
+
+Measured numbers and the supported envelope are in the [contract](factory-contract.md) §11. In short:
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **Every command scans every ticket directory in every worktree.** | About 4 ms per worktree per 1,000 tickets. Supported: about 12 worktrees at 1,000 tickets, or 4 at 5,000. | Stay within the envelope, or measure first. |
+| **Each unmerged branch costs git work** on the first command after any commit. | About 2 ms per branch: 50 unmerged branches add about 0.1 s. | Delete merged and abandoned branches. |
+| **`query` and `report` rebuild their snapshot on every run.** | About 70–100 ms at 1,000 tickets, on top of the command's scan. | Fine for interactive use. |
+| **`tkt sync` re-renders this worktree's whole view.** | About 300 ms at 1,000 tickets (it skips unchanged files). The git hooks run it on checkout, merge and rebase. | Fine for interactive use. |
+
+## 9. Command line
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **Human-readable output can change in any release.** | Scripts parsing it break. | Programs use `--json`. Its shapes are versioned ([contract](factory-contract.md) §5.3). |
+| **No interactive form.** The yad desktop form was removed in v2. | `tkt new` needs `--title` (and other flags) or a JSON object on stdin. | Use the flags, `--stdin`, the `/bug` skill, or the web interface. |
+| **`tkt init` creates no report templates.** | `tkt report` has nothing to run in a fresh project. | Copy templates into `.tickets/templates/`. |
+| **`query` is read-only SQL over a snapshot.** | Lists are comma-joined text (`labels`, `depends_on`). `rev` and `branches` are as of that moment. | Change tickets with `update`, `comment`, `claim`. |
+| **`depends_on` is checked only when it is written.** | A dependency that later leaves the live view (it existed only on a branch that was deleted) blocks `--ready` for good; `config validate` warns about it. | Pass `update --depends-on` the remaining list (it sets the whole list). |
+
+## 10. Migration from v1
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **One way.** | v1 tkt cannot read v2 tickets. | Upgrade every machine and every agent's tkt together. |
+| **Every other command refuses to run while v1 files exist.** | Including files arriving later from an old branch. | Run `tkt migrate` (it is idempotent). |
+| **v1 `updated_at` and `rev` are not kept.** | `updated_at` becomes the time of the ticket's last event (its last comment or creation). | None. |
+| **The backup of removed v1 files is local** (`<git-common-dir>/tkt/v1-backup/`). | Other clones do not have it; tracked files are also in git history, untracked ones only there. | Commit v1 tickets before migrating if they matter. |
+| **Late branches need one manual step.** | Merging a branch that edited a v1 file after the migration gives a modify/delete conflict. | Keep the v1 file (`git add` it), run `tkt migrate`, `git add .tickets`, commit. |
+
+## 11. Platform
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **Tested on Linux only** (ext4, git 2.34, Bun 1.4). macOS and Windows are untested. | Unknown. | Report problems. |
+| **No network file systems.** | SQLite locking needs one kernel: NFS or SMB can corrupt the live store or break the lock. | Keep the repository on a local disk. |
+| **Containers are untested.** They must mount the repository at the same absolute paths as the host. | git records worktree paths as absolute paths; different paths make worktrees invisible. | See [contract](factory-contract.md) S2. |
+| **Git repositories using reftable** are read through `git for-each-ref` instead of directly; this path is not tested with a real reftable repository. | Probably slower, possibly wrong. | Report problems. |
+| **All tkt processes on a machine must run the same version.** | A tkt older than the live store refuses to run ("created by a newer tkt") instead of rebuilding it back and forth. | Upgrade all processes together. |
+| **Without git,** tkt still works on one directory (its live store goes to `.tickets/.live/`), but there are no branches, worktrees, hooks or history. | Single-user use only. | Use git. |
