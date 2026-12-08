@@ -140,6 +140,7 @@ affected_version: "2.3.1"
 date_observed: 2026-04-26
 created_at: 2026-04-26T14:23:11.000Z
 updated_at: 2026-04-26T14:23:11.000Z
+rev: 2
 ---
 
 ## Steps to reproduce
@@ -157,6 +158,8 @@ No response. No console errors.
 
 Reproduced on Chrome Android 114 as well.
 ```
+
+`rev` counts writes: every `tkt` change increments it (see [Working concurrently](#working-concurrently)). Frontmatter keys `tkt` does not know are preserved, so you can add your own fields. Description and comment text may contain anything — `---` rules, headings, even a pasted ticket. A content line that starts with `### Comment — ` is stored with a leading `\` so it can never be mistaken for a real comment.
 
 Because tickets are plain markdown, they:
 - Render in GitHub and GitLab automatically
@@ -180,6 +183,10 @@ Because tickets are plain markdown, they:
 
 # Update fields
 ./bin/tkt update 20260426-7a23 --status in-progress --assignee bob
+./bin/tkt update 20260426-7a23 --labels regression,mobile
+
+# Rewrite the description (must name the rev you read — see below)
+./bin/tkt update 20260426-7a23 --description "..." --if-rev 3
 
 # Add a comment
 ./bin/tkt comment 20260426-7a23 "Narrowed down to Safari 17 only"
@@ -188,13 +195,65 @@ Because tickets are plain markdown, they:
 ./bin/tkt update 20260426-7a23 --status closed
 ```
 
-Valid values for `--status`, `--severity`, `--priority`, `--component`, `--type` are enforced against `config.yml`. Invalid values are rejected with a clear error message.
+Valid values for `--status`, `--severity`, `--priority`, `--component`, `--type`, `--environment` and `--labels` are enforced against `config.yml` on both `new` and `update` (matching is case-insensitive; the config spelling is stored). Unknown flags are rejected, so a typo like `--sevrity` fails instead of silently using the default.
+
+---
+
+## Working concurrently
+
+Several people, Claude sessions or agents can use `tkt` on the same checkout at once.
+
+**What tkt guarantees**
+- **No partial reads.** Ticket files are replaced atomically (temp file + rename). A plain `cat` or an agent's `Read` always sees a complete version.
+- **No lost writes.** Writes take a short exclusive lock, so two comments added at the same moment both land.
+- **Stale writes are rejected, never silently applied** — if you ask for it (below).
+- **The index never lags the files.** Every command picks up `git pull`, branch switches, hand edits and deleted files before answering.
+
+**Identify yourself.** Set `TKT_ACTOR` (e.g. `TKT_ACTOR=agent-3`). It is used as comment author, default reporter, and in the change feed. It defaults to `$USER`.
+
+**Conditional writes.** An agent's knowledge of a ticket is a snapshot from when it read it. To act on that snapshot safely:
+
+```bash
+# Only if nobody changed the ticket since I read rev 4
+./bin/tkt update 20260426-7a23 --status closed --if-rev 4
+
+# Only if these fields still hold — a claim that exactly one agent can win
+./bin/tkt update 20260426-7a23 --status in-progress --assignee agent-3 --if status=open,assignee=
+```
+
+If the condition fails, nothing is written, the exit code is **3**, and the error lists what changed:
+
+```
+Conflict: 20260426-7a23 is at rev 6, you expected rev 4.
+Changes since rev 4:
+  rev 5 by agent-1: comment "Narrowed down to Safari 17"
+  rev 6 by bob: status: "open" → "review"
+Re-read with: tkt show 20260426-7a23   then retry with --if-rev 6
+```
+
+Comments are append-only and never conflict, so `tkt comment` needs no condition. `--description` always requires `--if-rev`.
+
+**Change feed.** Catch up on what others did instead of re-reading everything:
+
+```bash
+./bin/tkt changes                      # recent changes + a cursor
+./bin/tkt changes --since 3f9a01c2:41  # everything after that cursor
+./bin/tkt changes --ticket 20260426-7a23 --json
+```
+
+Each run ends with `cursor: <epoch>:<seq>`. If `tickets.db` was deleted or rebuilt, an old cursor gives exit code **4**: re-read the tickets you care about and continue from the new cursor. Changes made outside `tkt` (git, editors) appear as `changed outside tkt`.
+
+**Don't edit ticket files by hand while agents are working.** Direct edits bypass the lock and do not bump `rev`, so a conditional write cannot detect them.
+
+**Scope:** these guarantees hold within one checkout. Separate clones or git worktrees each have their own `.tickets/` and their own lock. Coordinating across them is an open design question.
+
+**Exit codes:** `0` ok · `1` error · `3` conflict · `4` change-feed cursor reset.
 
 ---
 
 ## Querying
 
-`tkt` maintains a SQLite database (`.tickets/tickets.db`) as a query index. The markdown files are always the source of truth — the database is rebuilt from them at any time with `tkt sync`.
+`tkt` maintains a SQLite database (`.tickets/tickets.db`) as a query index. The markdown files are always the source of truth. Every command first re-indexes any files that changed, so the index stays current. `tkt query` is read-only.
 
 ```bash
 # Raw SQL query
@@ -203,11 +262,11 @@ Valid values for `--status`, `--severity`, `--priority`, `--component`, `--type`
 # Print the full schema with valid enum values (useful before writing queries)
 ./bin/tkt schema
 
-# Rebuild the database from markdown files
+# Force a full re-index (normally unnecessary)
 ./bin/tkt sync
 ```
 
-The database is gitignored. If it is missing or corrupt, `tkt sync` recreates it completely.
+The database is gitignored. If it is missing, corrupt, or from an older `tkt` version, it is recreated automatically.
 
 ---
 
@@ -261,7 +320,7 @@ Run it:
 ```
 
 **Built-in variables:** `{{date}}`, `{{project.name}}`, `{{project.repo}}`  
-**Flag passthrough:** any `--flag value` you pass to `tkt report` is available as `{{flag}}` in both files. The `component` template uses this: `WHERE component = '{{component}}'`.
+**Flag passthrough:** any `--flag value` you pass to `tkt report` is available as `{{flag}}` in both files. The `component` template uses this: `WHERE component = '{{component}}'`. In the SQL file, single quotes in values are escaped, so place placeholders inside `'...'` string literals.
 
 ---
 
@@ -344,4 +403,4 @@ Validate all existing tickets against the current config:
 ./bin/tkt config validate
 ```
 
-This is useful to run in CI after editing config to catch any drift.
+This checks every ticket file for invalid values, unparseable frontmatter, duplicate ids, and file names that don't match the id. It exits non-zero on errors, so you can run it in CI after editing config to catch drift.

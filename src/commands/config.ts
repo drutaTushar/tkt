@@ -1,4 +1,9 @@
+import { readFileSync } from "fs";
+import { basename, join, relative } from "path";
 import { loadConfig, toYadList, findRoot } from "../config";
+import { TktError } from "../errors";
+import { findAllTickets } from "../id";
+import { parse } from "../markdown";
 
 export function cmdConfig(args: string[]) {
   const sub = args[0];
@@ -36,23 +41,33 @@ export function cmdConfig(args: string[]) {
     return;
   }
 
-  console.error("Usage: tkt config get <field> [--yad] | validate | dump");
-  process.exit(1);
+  throw new TktError("Usage: tkt config get <field> [--yad] | validate | dump");
 }
 
 function cmdValidate() {
-  const { readdirSync, readFileSync } = require("fs");
-  const { join } = require("path");
-  const { parse } = require("../markdown");
   const root = findRoot();
   const cfg = loadConfig(root);
   const ticketsDir = join(root, ".tickets");
-
-  const files = readdirSync(ticketsDir).filter((f: string) => f.endsWith(".md"));
+  const files = findAllTickets(ticketsDir);
+  const seen = new Map<string, string>();
   let errors = 0;
+  let warnings = 0;
 
-  for (const file of files) {
-    const ticket = parse(readFileSync(join(ticketsDir, file), "utf8"));
+  for (const path of files) {
+    const file = relative(root, path);
+    let ticket;
+    try {
+      ticket = parse(readFileSync(path, "utf8"));
+    } catch (e: any) {
+      console.error(`${file}: ${e.message}`);
+      errors++;
+      continue;
+    }
+    for (const w of ticket.warnings ?? []) { console.error(`${file}: warning: ${w}`); warnings++; }
+    if (basename(path, ".md") !== ticket.id) { console.error(`${file}: file name does not match id "${ticket.id}"`); errors++; }
+    if (seen.has(ticket.id)) { console.error(`${file}: duplicate id ${ticket.id} (also in ${seen.get(ticket.id)})`); errors++; }
+    seen.set(ticket.id, file);
+
     const checks: [string, string[]][] = [
       ["component", cfg.components],
       ["severity", cfg.severities],
@@ -76,10 +91,10 @@ function cmdValidate() {
     }
   }
 
+  const summary = `${files.length} ticket(s) checked, ${errors} error(s), ${warnings} warning(s).`;
   if (errors === 0) {
-    console.log(`All ${files.length} tickets valid.`);
+    console.log(summary);
   } else {
-    console.error(`${errors} validation error(s).`);
-    process.exit(1);
+    throw new TktError(summary);
   }
 }

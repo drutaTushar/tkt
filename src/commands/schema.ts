@@ -1,11 +1,7 @@
-import { join } from "path";
-import { findRoot, loadConfig } from "../config";
-import { openDb } from "../db";
+import { openStore } from "../store";
 
 export function cmdSchema() {
-  const root = findRoot();
-  const cfg = loadConfig(root);
-  const db = openDb(join(root, ".tickets"));
+  const { cfg, db } = openStore();
 
   const v = (arr: string[]) => arr.join(", ");
 
@@ -14,7 +10,7 @@ export function cmdSchema() {
   console.log(`## Table: tickets\n`);
   console.log(`| Column | Type | Notes |`);
   console.log(`|---|---|---|`);
-  console.log(`| id | TEXT PK | e.g. BUG-0001, FEAT-0002 |`);
+  console.log(`| id | TEXT PK | YYYYMMDD-xxxx, e.g. 20260426-7a23 |`);
   console.log(`| title | TEXT | |`);
   console.log(`| type | TEXT | ${v(cfg.types)} |`);
   console.log(`| status | TEXT | ${v(cfg.statuses)} |`);
@@ -34,6 +30,8 @@ export function cmdSchema() {
   console.log(`| description | TEXT | full markdown body |`);
   console.log(`| created_at | TEXT | ISO 8601 |`);
   console.log(`| updated_at | TEXT | ISO 8601 |`);
+  console.log(`| rev | INTEGER | revision, +1 on every tkt write; use with \`tkt update --if-rev\` |`);
+  console.log(`| file_path | TEXT | absolute path of the .md file (source of truth) |`);
 
   console.log(`\n## Table: comments\n`);
   console.log(`| Column | Type | Notes |`);
@@ -43,6 +41,19 @@ export function cmdSchema() {
   console.log(`| author | TEXT | |`);
   console.log(`| body | TEXT | |`);
   console.log(`| created_at | TEXT | ISO 8601 |`);
+
+  console.log(`\n## Table: events (change feed — prefer \`tkt changes\`)\n`);
+  console.log(`| Column | Type | Notes |`);
+  console.log(`|---|---|---|`);
+  console.log(`| seq | INTEGER PK | monotonic |`);
+  console.log(`| at | TEXT | ISO 8601 |`);
+  console.log(`| ticket_id | TEXT | |`);
+  console.log(`| rev | INTEGER | ticket rev after the change |`);
+  console.log(`| actor | TEXT | TKT_ACTOR / $USER; NULL = changed outside tkt (git, direct edit) |`);
+  console.log(`| op | TEXT | create, update, comment, sync, delete |`);
+  console.log(`| data | TEXT | JSON details |`);
+
+  console.log(`\nThe DB is a read-only index: \`tkt query\` rejects writes. Change tickets with tkt update/comment.`);
 
   console.log(`\n## Example queries\n`);
   console.log(`\`\`\`sql`);

@@ -19,7 +19,13 @@ export interface Ticket {
   description: string;
   created_at: string;
   updated_at: string;
+  /** Incremented by every tkt write. 0 = file never written by a rev-aware tkt. */
+  rev: number;
+  /** Frontmatter keys tkt does not know about — preserved verbatim, in order. */
+  extra: Record<string, unknown>;
   comments: Comment[];
+  /** Parse-time diagnostics (not serialized). */
+  warnings?: string[];
 }
 
 export interface Comment {
@@ -27,5 +33,3 @@ export interface Comment {
   body: string;
   created_at: string;
 }
-
-export type TicketInput = Omit<Ticket, "id" | "created_at" | "updated_at" | "comments" | "status">;

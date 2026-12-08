@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
+import { TktError } from "../errors";
 
 export function cmdInit(root: string) {
   const ticketsDir = join(root, ".tickets");
   const configFile = join(ticketsDir, "config.yml");
 
   if (existsSync(configFile)) {
-    console.error("Already initialized (.tickets/config.yml exists).");
-    process.exit(1);
+    throw new TktError("Already initialized (.tickets/config.yml exists).");
   }
 
   mkdirSync(join(ticketsDir, "templates"), { recursive: true });
@@ -55,8 +55,7 @@ defaults:
 `
   );
 
-  writeFileSync(join(ticketsDir, ".gitignore"), "tickets.db\ntickets.db-shm\ntickets.db-wal\n");
-  writeFileSync(join(ticketsDir, ".counter"), "{}");
+  writeFileSync(join(ticketsDir, ".gitignore"), "tickets.db\ntickets.db-shm\ntickets.db-wal\n*.tmp\n");
 
   console.log("Initialized .tickets/ — edit .tickets/config.yml to set your project values.");
 }

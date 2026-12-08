@@ -1,14 +1,15 @@
 import { join } from "path";
 import { existsSync, readFileSync, readdirSync } from "fs";
-import { findRoot, loadConfig } from "../config";
-import { openDb } from "../db";
+import { TktError } from "../errors";
+import { parseFlags } from "../flags";
+import { openStore } from "../store";
 
 export function cmdReport(args: string[]) {
-  const flags = parseFlags(args);
-  const template = flags["--template"] ?? "summary";
-  const root = findRoot();
-  const cfg = loadConfig(root);
-  const db = openDb(join(root, ".tickets"));
+  const flags = parseFlags(args); // free-form: every --flag becomes a {{flag}} variable
+  const template = flags.get("template") || "summary";
+  if (!/^[\w-]+$/.test(template)) throw new TktError(`Invalid template name "${template}"`);
+  const { root, cfg, db } = openStore();
+  db.exec("PRAGMA query_only = ON");
   const templatesDir = join(root, ".tickets", "templates");
   const now = new Date();
 
@@ -19,8 +20,7 @@ export function cmdReport(args: string[]) {
     const available = readdirSync(templatesDir)
       .filter((f) => f.endsWith(".sql"))
       .map((f) => f.replace(".sql", ""));
-    console.error(`Template "${template}" not found. Available: ${available.join(", ")}`);
-    process.exit(1);
+    throw new TktError(`Template "${template}" not found. Available: ${available.join(", ")}`);
   }
 
   const sqlRaw = readFileSync(sqlFile, "utf8");
@@ -34,18 +34,22 @@ export function cmdReport(args: string[]) {
     date: now.toISOString().slice(0, 10),
     "project.name": cfg.project.name,
     "project.repo": cfg.project.repo,
-    ...Object.fromEntries(Object.entries(flags).map(([k, v]) => [k.replace(/^--/, ""), v ?? ""])),
+    // --my-flag and --my_flag are both reachable as {{my-flag}} and {{my_flag}}
+    ...Object.fromEntries(flags.names().flatMap((k) => {
+      const v = flags.get(k) ?? "";
+      return [[k, v], [k.replace(/-/g, "_"), v]];
+    })),
   };
 
   // Run each section's SQL and render results
   for (const [name, sql] of Object.entries(sections)) {
-    const resolvedSql = interpolate(sql, vars);
+    // Values land inside SQL string literals ('{{component}}'): escape quotes.
+    const resolvedSql = interpolate(sql, vars, (v) => v.replace(/'/g, "''"));
     try {
       const rows = db.query(resolvedSql).all() as any[];
       vars[name] = rows.length === 0 ? "_None_" : renderTable(rows);
     } catch (e: any) {
-      console.error(`SQL error in section "${name}": ${e.message}`);
-      process.exit(1);
+      throw new TktError(`SQL error in section "${name}": ${e.message}`);
     }
   }
 
@@ -69,8 +73,11 @@ function parseSections(sql: string): Record<string, string> {
   return sections;
 }
 
-function interpolate(template: string, vars: Record<string, string>): string {
-  return template.replace(/\{\{([^}]+)\}\}/g, (_, key) => vars[key.trim()] ?? `{{${key}}}`);
+function interpolate(template: string, vars: Record<string, string>, escape = (v: string) => v): string {
+  return template.replace(/\{\{([^}]+)\}\}/g, (m, key) => {
+    const v = vars[key.trim()];
+    return v === undefined ? m : escape(v);
+  });
 }
 
 function renderTable(rows: any[]): string {
@@ -78,17 +85,7 @@ function renderTable(rows: any[]): string {
   const keys = Object.keys(rows[0]);
   const header = `| ${keys.join(" | ")} |`;
   const divider = `| ${keys.map(() => "---").join(" | ")} |`;
-  const body = rows.map((r) => `| ${keys.map((k) => String(r[k] ?? "")).join(" | ")} |`).join("\n");
+  const cell = (v: unknown) => String(v ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  const body = rows.map((r) => `| ${keys.map((k) => cell(r[k])).join(" | ")} |`).join("\n");
   return [header, divider, body].join("\n");
-}
-
-function parseFlags(args: string[]): Record<string, string | undefined> {
-  const result: Record<string, string | undefined> = {};
-  for (let i = 0; i < args.length; i++) {
-    if (args[i].startsWith("--")) {
-      const val = args[i + 1] && !args[i + 1].startsWith("--") ? args[++i] : "";
-      result[args[i - (val ? 1 : 0)]] = val;
-    }
-  }
-  return result;
 }

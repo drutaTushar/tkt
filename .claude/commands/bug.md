@@ -11,10 +11,10 @@ Opens a yad form pre-populated with project config values, saves the ticket as a
 1. Find the repo root: `ROOT=$(git rev-parse --show-toplevel)`
 2. Run `"$ROOT/bin/tkt" new bug` — opens the yad GUI form with dropdowns driven by `.tickets/config.yml`, saves the ticket, and syncs the DB
 3. The command prints the created ticket ID and file path on success
-4. Show the user the ticket ID (e.g. `BUG-0003`)
+4. Show the user the ticket ID (e.g. `20260426-7a23`)
 5. Ask: "Commit this ticket now?" If yes:
    ```
-   git add .tickets/<ID>.md .tickets/.counter
+   git add .tickets/<shard>/<ID>.md
    git commit -m "ticket: add <ID> — <title>"
    ```
 

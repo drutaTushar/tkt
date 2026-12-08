@@ -12,20 +12,29 @@ Tickets live in `.tickets/` as markdown files with YAML frontmatter. They are co
 
 | Task | Command |
 |---|---|
-| Read a ticket | `Read .tickets/BUG-0001.md` |
+| Read a ticket | `./bin/tkt show <ID>` (or `Read` the file: `.tickets/<0-9>/<ID>.md`) |
 | List open tickets | `./bin/tkt list --status open` |
 | List critical | `./bin/tkt list --status open --severity Critical` |
-| SQL query | `./bin/tkt query "SELECT ..."` |
+| SQL query (read-only) | `./bin/tkt query "SELECT ..."` |
 | File a bug (GUI) | `/bug` skill |
 | File a bug (flags) | `./bin/tkt new bug --title "..." --severity Major --component Auth` |
-| Update a ticket | `./bin/tkt update BUG-0001 --status closed` |
-| Add a comment | `./bin/tkt comment BUG-0001 "text"` |
-| Rebuild DB | `./bin/tkt sync` |
+| Update a ticket | `./bin/tkt update <ID> --status closed` |
+| Update only if unchanged | `./bin/tkt update <ID> --status closed --if-rev 4` |
+| Claim a ticket | `./bin/tkt update <ID> --status in-progress --assignee me --if status=open,assignee=` |
+| Add a comment | `./bin/tkt comment <ID> "text"` |
+| What changed since I looked | `./bin/tkt changes --since <cursor>` |
 | Summary report | `./bin/tkt report --template summary` |
 | Weekly report | `./bin/tkt report --template weekly` |
 | Component report | `./bin/tkt report --template component --component Auth` |
 | DB schema | `./bin/tkt schema` |
 | Validate tickets | `./bin/tkt config validate` |
+
+### Concurrent use (several agents/sessions)
+- Set `TKT_ACTOR` to a distinct name per agent; it is recorded as comment author and in the change feed.
+- Never edit ticket files with Edit/Write — always go through `tkt`. Direct edits bypass the write lock and `rev`.
+- Every ticket has a `rev` that increases on each write. If you are changing a ticket based on what you read earlier, pass `--if-rev <rev you read>` (or `--if field=value`). Exit code **3** means it changed meanwhile: the error lists what changed — re-read, reconsider, retry.
+- Comments are append-only and never conflict; no condition needed.
+- `tkt changes` prints a cursor; `tkt changes --since <cursor>` lists everything after it. Exit code **4** means the index was rebuilt: re-read the tickets you care about.
 
 ### When to proactively suggest filing a ticket
 - You discover a bug while reading or changing code
@@ -35,11 +44,11 @@ Tickets live in `.tickets/` as markdown files with YAML frontmatter. They are co
 
 ### Commit convention
 ```
-git add .tickets/<ID>.md .tickets/.counter
+git add .tickets/<shard>/<ID>.md
 git commit -m "ticket: add <ID> — <title>"
 
 # When closing:
-git add .tickets/<ID>.md
+git add .tickets/<shard>/<ID>.md
 git commit -m "ticket: close <ID>"
 ```
 
@@ -52,7 +61,7 @@ Templates live in `.tickets/templates/` as paired `.sql` + `.md` files. The SQL 
 To create a custom report: add `mytpl.sql` and `mytpl.md` to `.tickets/templates/`, then run `./bin/tkt report --template mytpl`.
 
 ### DB is a cache
-If `tickets.db` is missing, run `./bin/tkt sync` to rebuild from markdown files. The `.md` files are always the source of truth.
+The `.md` files are always the source of truth. `tickets.db` is a disposable index that every tkt command keeps in sync automatically (it notices git pulls, checkouts and deleted files). `./bin/tkt sync` forces a full re-index.
 
 ### Build the binary
 ```bash

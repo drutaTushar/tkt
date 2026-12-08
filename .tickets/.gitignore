@@ -1,3 +1,4 @@
 tickets.db
 tickets.db-shm
 tickets.db-wal
+*.tmp
