@@ -13,11 +13,12 @@ import { ASSETS } from "./web-assets";
 // pages and processes: Host allowlist (DNS rebinding), JSON-only writes and
 // Origin checks (cross-site requests), a body limit, and a strict CSP.
 //
-// Routing ignores any path prefix a proxy adds: everything after "/api/" is
-// an API route, embedded assets are matched by file name, and a path ending
-// in "/" is the page.
+// Routing ignores any path prefix a proxy adds (even one containing "/api/"):
+// the last "/api/meta|events|tickets…" is an API route, embedded assets are
+// matched by file name, and a path ending in "/" is the page.
 
 const MAX_BODY = 1 << 20;
+const API_ROUTE = /^.*\/api\/((?:meta|events|tickets)(?:\/.*)?)$/;
 
 export async function cmdServe(args: string[]) {
   const flags = parseFlags(args, ["port", "allow-host", "actor-header"]);
@@ -72,9 +73,9 @@ class App {
       const origin = req.headers.get("origin");
       if (origin !== null && !this.originAllowed(origin)) return json({ error: "origin not allowed" }, 403);
     }
-    const at = url.pathname.indexOf("/api/");
+    const route = API_ROUTE.exec(url.pathname)?.[1];
     try {
-      if (at >= 0) return await this.api(req, url, url.pathname.slice(at + 5), write);
+      if (route !== undefined) return await this.api(req, url, route, write);
       return this.asset(url.pathname);
     } catch (e) {
       return errorResponse(e);

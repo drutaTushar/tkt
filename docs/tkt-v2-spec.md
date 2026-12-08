@@ -177,52 +177,57 @@ tkt serve [--port N] [--allow-host HOST]... [--actor-header NAME]
 | Threat | Defence |
 |---|---|
 | Another machine connects | Bound to 127.0.0.1 only. |
-| DNS rebinding (a hostile page resolves its own name to 127.0.0.1) | The `Host` header must be `127.0.0.1:<port>`, `localhost:<port>`, or listed with `--allow-host` (for example the proxy's public name). Anything else gets 403. |
-| Cross-site writes from a hostile page in the user's browser | Writes require `Content-Type: application/json`, which forces a CORS preflight that tkt never answers. An `Origin` header, when present, must match an allowed host. No CORS headers are ever sent. |
-| Script injection through ticket text | The UI inserts ticket text only as text; React escapes it. Markdown is not rendered in v2.0 (plain text with wrapped lines, links made clickable). |
-| Path traversal | Only embedded assets are served, never files from disk. |
+| DNS rebinding (a hostile page resolves its own name to 127.0.0.1) | The `Host` header must be `127.0.0.1:<port>`, `localhost:<port>`, or listed with `--allow-host` (for example the proxy's public name; an entry without a port matches any port). Anything else gets 403. |
+| Cross-site writes from a hostile page in the user's browser | Writes require `Content-Type: application/json` (otherwise 415), which forces a CORS preflight that tkt never answers. An `Origin` header, when present, must match an allowed host (otherwise 403). No CORS headers are ever sent. |
+| Script injection through ticket text | The UI inserts ticket text only as text; React escapes it. Markdown is not rendered in v2.0 (plain text with wrapped lines, `http(s)` links made clickable, opened with `rel="noopener noreferrer"`). |
+| Injected or third-party scripts, framing | The page is served with a strict CSP: `default-src 'none'`, scripts from `'self'` plus the sha256 of the one inline script (the trailing-slash redirect), styles and connections from `'self'` only, `frame-ancestors 'none'`, `form-action 'none'`, `base-uri 'none'`; also `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`. |
+| Path traversal | Only embedded assets are served, matched by file name, never files from disk. |
 | Large bodies | 1 MiB request limit (413). |
 
 ### 6.3 Pages
 
-All routing is in the URL hash (`#/…`), so the server never needs to know the proxy's path prefix.
+All routing is in the URL hash (`#/…`), so the server never needs to know the proxy's path prefix. If the page is opened without its trailing slash (`/proxy/9`), a small inline script adds it, so relative URLs resolve under the prefix.
 
 - **Top bar:**
   - Project name and a scope toggle: **Live** | **Branch: `<branch>`**.
-  - Who you are (actor), the connection state, and **New ticket**.
+  - Who you are (actor), the connection state (live / reconnecting), the number of uncommitted ticket changes in the server's worktree, and **New ticket**.
+  - The scope, filters, sort order and collapsed columns are remembered in the browser (`localStorage`).
 - **Board `#/`:**
   - One column per configured status, in config order. Done columns can be collapsed.
   - Each card shows id, title, priority, severity, assignee and labels.
   - Badges: ⚠ *conflicted*, and ⎇ *unmerged* with branch names (the card's state comes from a branch not merged into this checkout).
-  - Filter bar: text, assignee, component, label, type.
-  - Dragging a card to another column changes its status, conditional on the rev the card showed. On a conflict, the card snaps back and shows what changed.
+  - Filter bar: text (id or title), assignee (or unassigned), component, label, type, and "conflicted only" / "not merged here only".
+  - Cards are ordered by priority, then severity, then age. Statuses found on tickets but missing from the config get their own column.
+  - Dragging a card to another column changes its status, conditional on the rev the card showed. On a conflict, the card snaps back and a notice says who changed what.
 - **List `#/list`:** a sortable table with the same filters, columns from the config.
 - **Ticket `#/t/<id>`:**
   - Editable title.
   - A grid of field selects (enums from the config; assignee from `team`).
   - Label chips (add/remove become set operations).
-  - The description, edited with Edit → Save conditional on rev, as the CLI requires.
+  - Depends-on chips (links to the other tickets; add by id, remove with ×).
+  - The description, edited with Edit → Save conditional on rev, as the CLI requires. If someone else changes the description while you edit, their version is shown under yours, with "Discard mine, keep theirs" and "I have merged it into mine".
   - **Conflicts panel:** each conflicted field shows every value with who wrote it and on which branch. "Use this value" writes it conditional on rev, which resolves the conflict.
   - **Timeline**, oldest first: creation, field changes ("status open → review"), and comments. Each entry has actor, time, and a branch badge when it is not in this checkout.
   - Comment box.
 - **New `#/new`:** a form generated from the config, with its defaults. Title and type are required.
 - **Live updates:**
-  - On a change event, the page refetches the affected ticket.
-  - If you are editing a field that changed, a notice ("changed by agent3, reload?") replaces silent overwriting.
+  - On a change event, the board or list refetches (debounced 200 ms), and an open ticket page refetches its ticket.
+  - If you are editing the title or description when the ticket changes, it is not reloaded under you: a notice ("This ticket was just changed by agent3") offers "Discard my edit and reload". Saving anyway is still conditional on the rev you loaded, so it fails with what changed rather than overwriting.
+  - After any failed write the page shows the reason (who changed what, or "busy") and reloads the latest state.
 
 There are no claim or release buttons. The web scope is view, new, update and comment (decided); claims are a factory primitive.
 
 ### 6.4 HTTP API
 
-All paths are relative (`api/…`), so the UI works under any proxy prefix.
+All paths are relative (`api/…`), so the UI works under any proxy prefix. The server routes on the last `/api/meta|events|tickets…` in the path, so even a prefix that contains `/api/` works.
 
 | Method | Path | Input | Output |
 |---|---|---|---|
-| GET | `api/meta` | | `{project, actor, worktree, branch, contract, config}` (config = enums, team, workflow) |
-| GET | `api/tickets` | `?scope=live\|branch&status=&assignee=&q=&ready=1&conflicted=1` | `{cursor, tickets: [list item]}` |
-| GET | `api/tickets/:id` | `?scope=` | Ticket (contract §5) plus `timeline` |
+| GET | `api/meta` | | `{project, version, contract, actor, worktree, branch, uncommitted, config}` (config = enums, team, defaults, workflow) |
+| GET | `api/tickets` | `?scope=live\|branch&status=&assignee=&component=&type=&priority=&severity=&label=&q=&ready=1&conflicted=1&unmerged=1` | `{cursor, tickets: [list item]}` |
+| GET | `api/tickets/:id` | `?scope=` | Ticket (contract §5) plus `timeline` (the `tkt log` entries) |
 | POST | `api/tickets` | `{fields, sets, description}` | 201, write result |
-| PATCH | `api/tickets/:id` | `{set, add, remove, description?, if?}`, header `If-Match: "<rev>"` | Write result, or 409 |
+| PATCH | `api/tickets/:id` | `{set, sets, add, remove, description?, if?}`, header `If-Match: "<rev>"` | Write result, or 409 |
 | POST | `api/tickets/:id/comments` | `{body}` | 201, write result |
 | GET | `api/events` | `Last-Event-ID` or `?since=<cursor>` | Server-sent events |
 
@@ -231,6 +236,7 @@ All paths are relative (`api/…`), so the UI works under any proxy prefix.
   - 404: not found.
   - 409: conflict, with body `{error, changes}`.
   - 413: request too large.
+  - 415: a write without `Content-Type: application/json`.
   - 403: host or origin not allowed.
   - 503 with `Retry-After`: busy (exit code 5).
 - **Rules:**
@@ -241,16 +247,22 @@ All paths are relative (`api/…`), so the UI works under any proxy prefix.
   - When the epoch changes, `event: reset` tells the client to refetch everything.
   - The browser's automatic reconnect sends `Last-Event-ID`, so no change is missed.
   - A comment line is sent every 5 s. Verified: Bun closes idle connections after 10 s, and proxies drop silent ones.
-  - The server polls the feed every 250 ms and rescans files every second, only while at least one client is connected.
+  - The server polls the feed every 250 ms and rescans files every second, only while at least one client is connected. An unknown or malformed cursor is treated like a reset.
+  - Writes made through the server itself (in its own process) are in the feed immediately; writes by other processes and worktrees arrive within about a second.
 
 ### 6.5 Build: single binary, embedded UI (verified)
 
 ```
-web/index.html, web/app.tsx, web/style.css          React 19 (decided), plain CSS, no other UI libraries
-bun build web/index.html --outdir web/dist --public-path ./ --minify \
-          --entry-naming '[name].[ext]' --asset-naming '[name].[ext]' --chunk-naming '[name].[ext]'
-bun build src/cli.ts --compile --outfile bin/tkt    (src/serve.ts imports web/dist/* with { type: "file" })
+web/index.html, web/app.tsx, web/style.css   React 19 (decided), plain CSS, no other UI libraries
+scripts/build-web.ts                         Bun.build → web/dist/{index.html,index.js,index.css}
+                                             (relative public path, minified, NODE_ENV=production)
+src/web-assets.ts                            imports web/dist/* with { type: "file" }
+bun run build                                build-web --force, then bun build src/cli.ts --compile
 ```
+
+- `web/dist/` is a build output and is not committed (it is matched by the `dist` line in `.gitignore`).
+- `bunfig.toml` preloads `scripts/build-web.ts` for `bun test`, which rebuilds `web/dist` when a source file is newer, so tests and `bun src/cli.ts serve` never run against a missing or stale UI.
+- The bundle is about 230 KB of JavaScript (React included) and 7 KB of CSS; the compiled binary grows by the same.
 
 Verified with a spike (Bun 1.4.3):
 - The compiled binary serves the embedded page and assets when copied to another directory.

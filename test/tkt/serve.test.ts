@@ -57,6 +57,10 @@ describe("tkt serve", () => {
     const meta = await (await fetch(`${url}proxy/8080/api/meta`)).json();
     expect(meta).toMatchObject({ actor: "server", contract: 1, branch: "main", config: { statuses: ["open", "in-progress", "review", "closed", "wontfix"] } });
     expect((await fetch(`${url}../etc/passwd`)).status).toBe(404);
+    // A prefix that itself contains "/api/" still routes: page, assets and API.
+    expect((await fetch(`${url}api/apps/tkt/`)).headers.get("content-security-policy")).toBe(csp);
+    expect((await fetch(`${url}api/apps/tkt/index.js`)).status).toBe(200);
+    expect((await (await fetch(`${url}api/apps/tkt/api/meta`)).json()).contract).toBe(1);
   });
 
   test("defences: Host allowlist, Origin check, JSON-only writes, body limit", async () => {

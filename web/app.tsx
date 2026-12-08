@@ -94,6 +94,32 @@ function useHash(): string[] {
   return parts;
 }
 
+/**
+ * Run `fn` `delay` ms after a request, never two at once; requests that arrive
+ * while it runs cause exactly one more run. Unlike a debounce, it cannot be
+ * starved by a steady stream of change events.
+ */
+function useCoalesced(fn: () => Promise<unknown>, delay: number): () => void {
+  const f = useRef(fn);
+  f.current = fn;
+  const st = useRef({ timer: null as ReturnType<typeof setTimeout> | null, running: false, dirty: false });
+  useEffect(() => () => { if (st.current.timer) clearTimeout(st.current.timer); }, []);
+  return useCallback(() => {
+    const s = st.current;
+    s.dirty = true;
+    const schedule = () => {
+      if (s.timer || s.running || !s.dirty) return;
+      s.timer = setTimeout(async () => {
+        s.timer = null;
+        s.dirty = false;
+        s.running = true;
+        try { await f.current(); } catch {} finally { s.running = false; schedule(); }
+      }, delay);
+    };
+    schedule();
+  }, [delay]);
+}
+
 function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
   const [v, setV] = useState<T>(() => {
     try { const s = localStorage.getItem(`tkt.${key}`); return s === null ? initial : JSON.parse(s); } catch { return initial; }
@@ -115,18 +141,16 @@ function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [bumps, setBumps] = useState<Record<string, { n: number; actor: string | null }>>({});
   const [fatal, setFatal] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listSeq = useRef(0); // only the newest response is shown
 
   const loadMeta = useCallback(() => call<Meta>("GET", "api/meta").then(setMeta), []);
   const loadList = useCallback(async () => {
+    const n = ++listSeq.current;
     const r = await call<{ cursor: string; tickets: Item[] }>("GET", `api/tickets?scope=${scope}`);
-    setItems(r.tickets);
+    if (n === listSeq.current) setItems(r.tickets);
     return r.cursor;
   }, [scope]);
-  const refresh = useCallback(() => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => { loadList().catch(() => {}); loadMeta().catch(() => {}); }, 200);
-  }, [loadList, loadMeta]);
+  const refresh = useCoalesced(() => Promise.all([loadList(), loadMeta()]), 250);
 
   useEffect(() => { loadMeta().catch((e) => setFatal(explain(e))); }, [loadMeta]);
 
@@ -370,6 +394,9 @@ const FIELD_GRID: [string, string][] = [
   ["component", "components"], ["environment", "environments"], ["assignee", "team"],
 ];
 
+/** Fields with their own control on the ticket page; the rest are listed read-only. */
+const SHOWN = new Set(["title", "description", "reporter", "affected_version", ...FIELD_GRID.map(([f]) => f)]);
+
 function TicketPage({ id, scope, meta, bump, onSaved }: {
   id: string; scope: Scope; meta: Meta; bump?: { n: number; actor: string | null }; onSaved: () => void;
 }) {
@@ -384,15 +411,20 @@ function TicketPage({ id, scope, meta, bump, onSaved }: {
   const [busy, setBusy] = useState(false);
   const editing = title !== null || desc !== null;
 
+  const loadSeq = useRef(0); // only the newest response is shown
   const load = useCallback(async () => {
+    const n = ++loadSeq.current;
     try {
-      setT(await call<Ticket>("GET", `api/tickets/${encodeURIComponent(id)}?scope=${scope}`));
+      const r = await call<Ticket>("GET", `api/tickets/${encodeURIComponent(id)}?scope=${scope}`);
+      if (n !== loadSeq.current) return;
+      setT(r);
       setError(null);
       setStale(null);
     } catch (e) {
-      setError(explain(e));
+      if (n === loadSeq.current) setError(explain(e));
     }
   }, [id, scope]);
+  const reload = useCoalesced(load, 150);
 
   useEffect(() => { load(); }, [load]);
   const seen = useRef(bump?.n ?? 0);
@@ -400,8 +432,8 @@ function TicketPage({ id, scope, meta, bump, onSaved }: {
     if (!bump || bump.n === seen.current) return;
     seen.current = bump.n;
     if (editing) setStale(`This ticket was just changed${bump.actor ? ` by ${bump.actor}` : ""}.`);
-    else load();
-  }, [bump, editing, load]);
+    else reload();
+  }, [bump, editing, reload]);
 
   const save = async (body: Record<string, unknown>, after?: () => void) => {
     if (!t) return;
@@ -498,6 +530,9 @@ function TicketPage({ id, scope, meta, bump, onSaved }: {
         })}
         <TextField label="affected_version" value={t.fields.affected_version ?? ""} disabled={busy} onSave={(v) => save({ set: { affected_version: v } })} />
         <label><span>reporter</span><span className="static">{t.reporter}</span></label>
+        {Object.entries(t.fields).filter(([k, v]) => v && !SHOWN.has(k)).map(([k, v]) => (
+          <label key={k} title="Change it with: tkt update"><span>{k}</span><span className="static"><Text text={v} /></span></label>
+        ))}
         <label><span>created</span><span className="static">{when(t.created_at)}</span></label>
         <label><span>updated</span><span className="static">{when(t.updated_at)}</span></label>
       </div>

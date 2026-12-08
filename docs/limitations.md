@@ -4,6 +4,7 @@ This is the complete list of what tkt v2 does not do, does only partly, or does 
 
 Who should read what:
 - **Everyone:** §1–§5.
+- **Running the web interface (`tkt serve`), or putting it behind a proxy:** §12.
 - **Running agents (a factory):** all of it, together with [`factory-contract.md`](factory-contract.md). That contract turns the factory-relevant limits into rules (§3 setup, §7 protocols) and states the measured scale (§11).
 - **Changing tkt:** also the design reasoning in [`ledger-design.md`](ledger-design.md) §10.
 
@@ -129,3 +130,22 @@ Measured numbers and the supported envelope are in the [contract](factory-contra
 | **Git repositories using reftable** are read through `git for-each-ref` instead of directly; this path is not tested with a real reftable repository. | Probably slower, possibly wrong. | Report problems. |
 | **All tkt processes on a machine must run the same version.** | A tkt older than the live store refuses to run ("created by a newer tkt") instead of rebuilding it back and forth. | Upgrade all processes together. |
 | **Without git,** tkt still works on one directory (its live store goes to `.tickets/.live/`), but there are no branches, worktrees, hooks or history. | Single-user use only. | Use git. |
+
+## 12. Web interface (`tkt serve`)
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **No authentication or authorisation.** It listens on 127.0.0.1 only, but every local user and process on the machine can reach that port. | Anyone who can connect can read and change every ticket. | Run it on a single-user machine, or put an authenticating proxy (minirex) in front and keep the port unpublished. |
+| **No HTTPS.** | Plain HTTP on the loopback interface. | Let the proxy terminate TLS. |
+| **`--actor-header` trusts the header blindly.** | A client that can send that header directly can write as anyone. Without the flag (or without the header), every web write is recorded as the server's own actor. | The proxy must set the header and strip any copy the client sent. |
+| **Web edits are uncommitted files in the server's worktree.** | They are live immediately on this machine, but reach git (and other machines) only when someone commits them. The top bar shows how many there are. | Start `tkt serve` in the checkout whose branch should carry them (usually the main one) and commit `.tickets` there. |
+| **Every edit is conditional on the rev the page showed.** Any change in between, even a comment, makes the edit fail (409), exactly as `--if-rev` does on the command line. | The page shows who changed what, reloads, and you redo the edit. Pages reload by themselves within about a second of a change, so this is rare unless agents are busy on that ticket. | Redo it. |
+| **One project per server.** | No multi-repository view. | Run one server per project, each on its own port. |
+| **The board and list load every ticket in one request** and filter in the browser. | Measured with 1,000 tickets and 12 worktrees: 170–200 ms and 413 KB per load. Each change triggers at most one reload per open page about every 250 ms, plus a `git status` for the uncommitted count. Larger projects are not measured. | Close idle tabs on very busy projects. |
+| **Plain text only.** | Markdown is not rendered; only `http(s)` links are made clickable. No attachments: `screenshot` and `logfile` are text fields. | Put files in the repository and link to them. |
+| **Some fields are read-only in the page:** `reproducible`, `repro_rate`, `date_observed`, `screenshot`, `logfile`, and any unknown key. Labels are limited to the configured list. | Shown, but not editable. | `tkt update`. |
+| **No claim or release buttons** (by design: claims are a factory primitive). | Status and assignee can still be set by hand. | `tkt claim` / `tkt release`. |
+| **Dragging cards needs a mouse.** | Touch screens cannot drag. | Change the status on the ticket page. |
+| **Settings are kept per browser origin** (`localStorage`). | Several tkt servers behind one proxy origin share their scope, filter and sort settings. | None needed; reset with Clear. |
+| **Tested with current Chrome only** (headless). | Other browsers are untested; very old ones will not run it (it needs `EventSource` and modern JavaScript). | Report problems. |
+| **No idle shutdown and no service management.** | The server runs until it is sent SIGTERM or SIGINT. | Start and stop it from the proxy or your session. |
