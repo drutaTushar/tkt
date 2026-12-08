@@ -1,0 +1,333 @@
+# tkt v2: tickets on the ledger, factory additions, web interface
+
+**Status (2026-12-08):** roadmap step 4, specified and approved; the decisions in §11 are settled. Step 5 (implementation) is in progress on branch `v2`. It builds on the ledger (`docs/ledger-design.md`). The rules a software factory must follow, and the guarantees tkt gives it in return, are in `docs/factory-contract.md`. That contract is the interface between the two and is normative.
+
+**Principles carried over:**
+- Minimalism.
+- One binary, no service.
+- Stale reads are allowed; stale writes are rejected.
+- The committed event files are the truth; everything else is a cache.
+
+---
+
+## 1. Summary of decisions
+
+| Area | Decision |
+|---|---|
+| Ticket | One ledger stream. Fields from `config.yml` are registers, labels are a set, the description is a body register, and each comment is an event. |
+| Reads | Live view by default; `--branch` narrows to this checkout. Every read command has a `--json` form, and only that form is part of the contract. |
+| Claims | New `tkt claim` and `tkt release` commands: conditional writes driven by a `workflow` section in `config.yml`. tkt never expires a claim; leases belong to the factory. |
+| Signals | `tkt changes --wait <s>` for scripts; server-sent events in `tkt serve` for the browser. |
+| Audit | New `tkt log <id>`: every event with actor, time and branch. |
+| Exit codes | 0 ok, 1 error, 3 conflict, 4 feed reset, **5 busy** (new: the write lock was not acquired in 15 s, and nothing was written). |
+| Agent reads without tkt | Rendered view at `.tickets/.view/<id>.md`, one copy per worktree, gitignored. |
+| Web | `tkt serve`: 127.0.0.1 only, no auth, a JSON API plus server-sent events, a board/list/ticket UI embedded in the binary, URLs that work under any proxy prefix. |
+| Migration | `tkt migrate`: v1 files become events. It is idempotent, so it can absorb late v1 edits from old branches. |
+
+---
+
+## 2. Ticket model
+
+**A ticket is a ledger stream:**
+- Ticket id = stream id.
+- New ids are `YYYYMMDD-<8 hex>` (32 random bits, decided).
+- Migrated v1 ids (`YYYYMMDD-<4 hex>`) are kept.
+
+| Ticket part | Ledger representation |
+|---|---|
+| Scalar fields: `title`, `type`, `status`, `severity`, `priority`, `component`, `assignee`, `environment`, `affected_version`, `reproducible`, `repro_rate`, `date_observed`, `screenshot`, `logfile`, unknown keys | `set` registers |
+| `labels` | Set (`add`/`remove`). `--labels a,b` is turned into the add/remove difference against the current labels. |
+| `depends_on` *(new, decided §11)* | Set of ticket ids |
+| `description` | `body_is: description` (a register holding the event body) |
+| Comment | An event with `op: comment` and a body. It never conflicts. |
+| `reporter` | Actor of the `create` event. Migration sets it explicitly. |
+| `created_at`, `updated_at` | Timestamps of the first and last event. |
+| `rev` | Ledger rev: the feed position of the ticket's last live change. It is opaque. |
+
+**Operations** (the `op` label on events):
+- `create`, `update`, `comment`, `claim`, `release`, `migrate`.
+- The fold treats every op the same way, so a new op name never breaks an older tkt.
+
+**Validation:**
+- Values are checked against the writer's `config.yml` at write time, as in v1.
+- Reads never reject a value. An event from a branch with a newer config may carry an unknown status; it is shown as-is and reported by `tkt config validate`.
+
+**Workflow config** (new, optional; the defaults suit the current config):
+
+```yaml
+workflow:
+  claimable: [open]          # statuses a ticket can be claimed from
+  claimed: in-progress       # status a claim sets
+  released: open             # status a release sets
+  done: [closed, wontfix]    # finished: used by --ready and reports
+  require_actor: false       # true: writes fail unless TKT_ACTOR is set (recommended for factories)
+```
+
+---
+
+## 3. CLI
+
+The v1 commands keep their names and flags. Changes are in **bold**.
+
+| Command | v2 behaviour |
+|---|---|
+| `init` | As v1. Also adds `.view/` to `.tickets/.gitignore` and installs the view-refresh git hooks (§5). |
+| `new [type] …` | As v1. Prints the id; with `--json`, a write result. |
+| `list [filters]` | As v1, plus **`--ready`**, **`--conflicted`**, **`--unmerged`**, **`--branch`**. `--assignee ""` means unassigned. |
+| `show <id>` | Fields, then conflicts with their alternatives, then the branches holding unmerged changes ("status: review, on agent1, not merged"), description and timeline. **`--branch`**. |
+| `update <id> …` | As v1. `--if-rev`, `--if field=value`. `--description` still requires `--if-rev`. |
+| `comment <id> <text>` | As v1. **`--stdin`** for long bodies. |
+| **`claim <id>`** | Assign to `$TKT_ACTOR` and set `workflow.claimed`, if the ticket is unassigned (or already assigned to you) and its status is claimable. **`--from <actor>`** takes over from another actor. **`--if-rev`**. |
+| **`release <id>`** | Clear the assignee and set `workflow.released`, if assigned to you (or `--from <actor>`). |
+| **`log <id>`** | Every event, oldest first: time, actor, op, changes, and the branches where it is. |
+| `changes` | As v1, plus **`--wait <seconds>`**: blocks until something changes or the time passes. |
+| `query <sql>`, `report` | As v1, over a read-only snapshot of the chosen view (§7). |
+| `config …`, `schema` | As v1. `schema` documents the JSON shapes as well. |
+| `sync` | Refresh the index and re-render the view. **`--rebuild`** drops the live store and rebuilds it (new feed epoch). |
+| **`serve`** | Web interface (§6). |
+| **`migrate`** | v1 → v2 (§8). |
+| **`version`** | `--json`: `{"tkt": "2.x.y", "contract": 1, "store": <schema>}`. |
+
+**Rules for every command:**
+- `--json` output is part of the contract. The JSON shapes are in `docs/factory-contract.md` §5, and human-readable text may change at any time.
+- With `--json`, errors are written to stderr as JSON: `{"error", "code", "changes"?}`.
+- Unknown flags are errors, as in v1.
+
+---
+
+## 4. Factory additions
+
+Each addition exists because a factory cannot do the job safely without it, and none of them schedules work.
+
+| # | Addition | Why |
+|---|---|---|
+| F1 | `--json` everywhere, with versioned shapes | Factories parse output. Text output must stay free to change. |
+| F2 | `claim` / `release` / `--from` | A named claim primitive. It removes a whole class of bugs: a forgotten condition, a misspelt status, or a claim that is not idempotent after a timeout. |
+| F3 | `changes --wait` | Event-driven factories without a polling loop. |
+| F4 | `log <id>` | The "all past actions" part of the aim, readable by agents. |
+| F5 | Exit code 5 (busy) | "Retry later; nothing happened" must be distinguishable from real errors. |
+| F6 | `workflow.require_actor` | Without `TKT_ACTOR`, every agent records as `$USER`, and claims cannot tell agents apart. |
+| F7 | `--branch`, `--unmerged`, and per-field "here" in JSON | The live view predicts merges. A factory deciding "done" needs to know what is actually merged. |
+| F8 | `list --conflicted` | Concurrent edits from two machines (for example a double claim) surface after a merge. The factory needs to find them. |
+| F9 | `depends_on` + `list --ready` *(decided, §11)* | Planner agents split work into dependent tickets, and worker agents need "what can I start now". Without it, dependencies would live outside the record. |
+
+**Not added**, by design:
+- Leases, TTLs and heartbeats.
+- An agent registry.
+- Priority queues beyond `--ready` ordering.
+- Webhooks.
+- Locks across machines.
+- Driving Claude.
+- Multi-ticket atomic commands on the command line. The ledger supports batches; a `tkt batch` can be added when a factory needs one.
+
+---
+
+## 5. Rendered view
+
+- **What and where:**
+  - `.tickets/.view/<id>.md` in every worktree; `.view/` is gitignored.
+  - It is a read-only cache of the live view for agents that read files instead of calling tkt.
+- **Format:**
+  - Frontmatter with `id`, `rev`, `heads` and `rendered_at`.
+  - A one-line warning: `read-only cache; act with: tkt update <id> --if-rev <rev>`.
+  - A field table, then conflicts, unmerged changes with their branches, the description, and comments.
+- **When it is written:**
+  - Whenever a tkt process changes the live index (a write, or a scan that found changes), it re-renders the changed tickets into every worktree. A ticket that left the live view has its file removed.
+  - `tkt sync` re-renders everything.
+  - `tkt init` installs `post-checkout`, `post-merge` and `post-rewrite` hooks that run `tkt sync --quiet`, so git operations refresh it too.
+  - If `core.hooksPath` points elsewhere (husky and similar), `init` prints the line to add instead of editing foreign hooks.
+- **Freshness:**
+  - It is as fresh as the last tkt run or git hook on this machine. Nothing refreshes it on a timer.
+  - Acting on it is safe only with `--if-rev <rev from the file>`.
+
+---
+
+## 6. Web interface
+
+### 6.1 `tkt serve`
+
+```
+tkt serve [--port N] [--allow-host HOST]... [--actor-header NAME]
+```
+
+- **Process:**
+  - It listens on **127.0.0.1 only**. There is no flag to change this; remote access goes through an authenticating proxy (minirex).
+  - Port 0 (the default) picks a free port.
+  - When ready, it prints one JSON line on stdout: `{"url": "http://127.0.0.1:PORT/", "pid": N}`.
+  - SIGTERM shuts it down cleanly.
+- **Scope:**
+  - One server per project checkout or session, with no multi-repo mode.
+  - It serves the live view of its repository. The "branch" scope is the worktree it was started in.
+- **Web writes:**
+  - They land as event files in the server's own worktree, like any other tkt write.
+  - They are not committed: someone commits them, as with any agent's or human's edits. Start `tkt serve` in the checkout whose branch should carry web edits, usually the main checkout.
+  - The UI shows how many ticket changes in that worktree are uncommitted.
+- **Actor:**
+  - It is the value of the `--actor-header` header when that flag is given and the header is present; otherwise the server's own `TKT_ACTOR` or `$USER`.
+  - The proxy must strip any client-supplied copy of that header. This is the proxy's job, and it is in the integration notes.
+
+### 6.2 Security (no auth does not mean no defences)
+
+| Threat | Defence |
+|---|---|
+| Another machine connects | Bound to 127.0.0.1 only. |
+| DNS rebinding (a hostile page resolves its own name to 127.0.0.1) | The `Host` header must be `127.0.0.1:<port>`, `localhost:<port>`, or listed with `--allow-host` (for example the proxy's public name). Anything else gets 403. |
+| Cross-site writes from a hostile page in the user's browser | Writes require `Content-Type: application/json`, which forces a CORS preflight that tkt never answers. An `Origin` header, when present, must match an allowed host. No CORS headers are ever sent. |
+| Script injection through ticket text | The UI inserts ticket text only as text; React escapes it. Markdown is not rendered in v2.0 (plain text with wrapped lines, links made clickable). |
+| Path traversal | Only embedded assets are served, never files from disk. |
+| Large bodies | 1 MiB request limit (413). |
+
+### 6.3 Pages
+
+All routing is in the URL hash (`#/…`), so the server never needs to know the proxy's path prefix.
+
+- **Top bar:**
+  - Project name and a scope toggle: **Live** | **Branch: `<branch>`**.
+  - Who you are (actor), the connection state, and **New ticket**.
+- **Board `#/`:**
+  - One column per configured status, in config order. Done columns can be collapsed.
+  - Each card shows id, title, priority, severity, assignee and labels.
+  - Badges: ⚠ *conflicted*, and ⎇ *unmerged* with branch names (the card's state comes from a branch not merged into this checkout).
+  - Filter bar: text, assignee, component, label, type.
+  - Dragging a card to another column changes its status, conditional on the rev the card showed. On a conflict, the card snaps back and shows what changed.
+- **List `#/list`:** a sortable table with the same filters, columns from the config.
+- **Ticket `#/t/<id>`:**
+  - Editable title.
+  - A grid of field selects (enums from the config; assignee from `team`).
+  - Label chips (add/remove become set operations).
+  - The description, edited with Edit → Save conditional on rev, as the CLI requires.
+  - **Conflicts panel:** each conflicted field shows every value with who wrote it and on which branch. "Use this value" writes it conditional on rev, which resolves the conflict.
+  - **Timeline**, oldest first: creation, field changes ("status open → review"), and comments. Each entry has actor, time, and a branch badge when it is not in this checkout.
+  - Comment box.
+- **New `#/new`:** a form generated from the config, with its defaults. Title and type are required.
+- **Live updates:**
+  - On a change event, the page refetches the affected ticket.
+  - If you are editing a field that changed, a notice ("changed by agent3, reload?") replaces silent overwriting.
+
+There are no claim or release buttons. The web scope is view, new, update and comment (decided); claims are a factory primitive.
+
+### 6.4 HTTP API
+
+All paths are relative (`api/…`), so the UI works under any proxy prefix.
+
+| Method | Path | Input | Output |
+|---|---|---|---|
+| GET | `api/meta` | | `{project, actor, worktree, branch, contract, config}` (config = enums, team, workflow) |
+| GET | `api/tickets` | `?scope=live\|branch&status=&assignee=&q=&ready=1&conflicted=1` | `{cursor, tickets: [list item]}` |
+| GET | `api/tickets/:id` | `?scope=` | Ticket (contract §5) plus `timeline` |
+| POST | `api/tickets` | `{fields, sets, description}` | 201, write result |
+| PATCH | `api/tickets/:id` | `{set, add, remove, description?, if?}`, header `If-Match: "<rev>"` | Write result, or 409 |
+| POST | `api/tickets/:id/comments` | `{body}` | 201, write result |
+| GET | `api/events` | `Last-Event-ID` or `?since=<cursor>` | Server-sent events |
+
+- **Status codes:**
+  - 400: invalid field or value.
+  - 404: not found.
+  - 409: conflict, with body `{error, changes}`.
+  - 413: request too large.
+  - 403: host or origin not allowed.
+  - 503 with `Retry-After`: busy (exit code 5).
+- **Rules:**
+  - A description change without `If-Match` is refused (400), as on the command line.
+  - The UI sends `If-Match` on every edit.
+- **Event stream:**
+  - Each message has `id: <cursor>` and data `{ticket, kind, actor, op, event}`.
+  - When the epoch changes, `event: reset` tells the client to refetch everything.
+  - The browser's automatic reconnect sends `Last-Event-ID`, so no change is missed.
+  - A comment line is sent every 5 s. Verified: Bun closes idle connections after 10 s, and proxies drop silent ones.
+  - The server polls the feed every 250 ms and rescans files every second, only while at least one client is connected.
+
+### 6.5 Build: single binary, embedded UI (verified)
+
+```
+web/index.html, web/app.tsx, web/style.css          React 19 (decided), plain CSS, no other UI libraries
+bun build web/index.html --outdir web/dist --public-path ./ --minify \
+          --entry-naming '[name].[ext]' --asset-naming '[name].[ext]' --chunk-naming '[name].[ext]'
+bun build src/cli.ts --compile --outfile bin/tkt    (src/serve.ts imports web/dist/* with { type: "file" })
+```
+
+Verified with a spike (Bun 1.4.3):
+- The compiled binary serves the embedded page and assets when copied to another directory.
+- The asset URLs are relative and resolve correctly under a path prefix (`/proxy/<port>/`).
+- A server-sent events stream with a 4 s heartbeat survives Bun's 10 s idle timeout.
+
+Two traps found and avoided:
+- **HTML-import routes** (`routes: {"/": index}`) emit absolute asset URLs (`/chunk-….js`), and `--public-path` does not change that. Behind a path-prefix proxy, those requests miss the proxy.
+- **Passing the built `index.html` to `--compile`** bundles it again, with absolute `/$bunfs/…` URLs. The files must be embedded with `with { type: "file" }` instead.
+
+`index.html` carries a small inline script that adds a missing trailing slash (`/proxy/8080` → `/proxy/8080/`), so relative URLs resolve. Verify this survives the build in step 5.
+
+---
+
+## 7. Query and reports
+
+- `query` and `report` run against an **in-memory SQLite snapshot** built from the chosen view each time they run (about 50 ms at 1,000 tickets).
+  - It is read-only by construction and never stale.
+  - It has no file to keep in sync.
+- **Tables:**
+  - `tickets`: the v1 columns, plus `conflicts` and `branches`.
+  - `comments`: as in v1.
+  - `events`: the ledger events, replacing v1's feed table.
+- The shipped templates use only `tickets` and `comments` and keep working unchanged.
+
+---
+
+## 8. Migration from v1
+
+**`tkt migrate [--dry-run]`:**
+- Each v1 file becomes:
+  - a `create` event, with all non-empty fields, labels and the description, dated `created_at`, by the reporter;
+  - one `comment` event per comment, with its original author and time.
+- Unknown v1 keys become fields. v1 `rev` values are dropped.
+- The events are written directly (one ticket gets several events, which a batch does not allow).
+- Then it removes the v1 files with `git rm`, deletes `tickets.db`, and rebuilds the index. The user reviews `git status` and commits.
+
+**It is idempotent:**
+- For a ticket that already exists as a stream, it emits only the difference: one `update` with changed fields, plus the comments not yet present (matched by author and time). Then it removes the v1 file.
+- So a late branch that edited a v1 file merges like this:
+  - git reports a modify/delete conflict;
+  - keep the v1 file;
+  - run `tkt migrate`;
+  - commit.
+
+**Guards:**
+- v2 refuses every other command while v1 ticket files exist, telling the user to run `tkt migrate`.
+- `migrate` refuses to run with uncommitted changes in `.tickets/`.
+
+**History:**
+- v1 history stays in `git log` of the old paths.
+- The migration commit is one recognisable step ("ticket: migrate to v2").
+
+---
+
+## 9. Changes the ledger needs (found while specifying)
+
+1. **"One of" conditions** (claim: status ∈ `claimable`). `ifFields` values may be a list. They are checked under the lock, like the others.
+2. **Refuse a newer live store** instead of rebuilding it. Today an older tkt that meets a newer schema drops and rebuilds it. Two tkt versions on one machine would then rebuild in turn, and every factory watcher would get exit 4 again and again. The fix: open it and stop, saying "upgrade tkt".
+3. **Busy as its own error:** `LedgerBusy` (code 5) when `BEGIN IMMEDIATE` times out.
+4. **A change hook:** apply/record reports which streams changed, for the rendered view and the event stream.
+5. **"Here" per event:** whether the event is in the reader's own worktree, derived from `where`. Used for the `here` flags and `--unmerged`.
+
+---
+
+## 10. Step 5 plan
+
+Each step lands with its tests. The contract tests (`test/contract/`, see the contract §12) are written alongside the commands they cover.
+
+1. The ledger changes in §9.
+2. The ticket layer: model, config validation and workflow, `new` / `update` / `comment` / `show` / `list` / `log` / `changes`, JSON shapes, exit codes.
+3. `claim` / `release`, `--ready`, `--conflicted`, `--unmerged`, `require_actor`.
+4. `query` / `report` snapshots; `config validate`.
+5. Rendered view and git hooks.
+6. `migrate`, then migrate this repository's own tickets as the first real run.
+7. `serve`: API, event stream, security tests (host, origin, content type, If-Match).
+8. Web UI.
+9. Docs: user guide, developer guide, the CLAUDE.md block, the `/tkt` and `/bug` skills, then rebuild the installer.
+
+---
+
+## 11. Decisions (settled 2026-12-08)
+
+1. **Dependencies (F9): ship `depends_on` and `list --ready` in v2.0.** It is small (one set field and one filter), and it keeps the plan inside the record.
+2. **A ticket closes in the pull request** (factory protocol, contract §7 P4). The agent's last commit sets the final status, so the ticket closes exactly when the code merges, and a revert reopens it.
+3. **UI library: React 19**, bundled into the binary.
