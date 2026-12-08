@@ -39,8 +39,8 @@ export interface Conditions {
   create?: boolean;
   /** Live rev must still be exactly this. */
   ifRev?: number;
-  /** Fields must currently have exactly these values ("" = empty). A conflicted field never matches. */
-  ifFields?: Record<string, string>;
+  /** Fields must currently have exactly this value, or one of these values ("" = empty). A conflicted field never matches. */
+  ifFields?: Record<string, string | string[]>;
 }
 
 export interface BatchItem {
@@ -87,8 +87,15 @@ export class LedgerError extends Error {
   constructor(message: string, public code = 1) { super(message); }
 }
 
+export interface ChangeSince { rev: number; actor: string | null; op: string | null; summary: string }
+
 export class LedgerConflict extends LedgerError {
-  constructor(message: string) { super(message, 3); }
+  constructor(message: string, public changes: ChangeSince[] = []) { super(message, 3); }
+}
+
+/** The write lock was not acquired within the busy timeout. Nothing was written. */
+export class LedgerBusy extends LedgerError {
+  constructor(message: string) { super(message, 5); }
 }
 
 export interface LedgerOptions {
@@ -97,6 +104,10 @@ export interface LedgerOptions {
   actor?: string;
   /** Clock (ms). Tests inject skewed clocks. */
   now?: () => number;
+  /** How long a writer waits for the write lock before giving up with LedgerBusy (default 15 s). */
+  busyTimeoutMs?: number;
+  /** Called after a committed change with the streams whose live state changed (or that left the live view). */
+  onChange?: (streams: string[]) => void;
 }
 
 /** Test-only fault injection. */
@@ -165,6 +176,10 @@ export class Ledger {
   private now: () => number;
   /** Git lookups (immutable objects) shared by the scans of one operation. */
   private memo = new Map<string, any>();
+  private busyMs: number;
+  private onChange?: (streams: string[]) => void;
+  /** Streams restated inside the current write transaction. */
+  private changed = new Set<string>();
 
   static open(opts: LedgerOptions): Ledger {
     return new Ledger(opts);
@@ -186,7 +201,9 @@ export class Ledger {
     this.dir = dir;
     this.actor = opts.actor ?? (process.env.TKT_ACTOR?.trim() || process.env.USER || "unknown");
     this.now = opts.now ?? Date.now;
-    this.db = openLive(this.livePath);
+    this.busyMs = opts.busyTimeoutMs ?? 15_000;
+    this.onChange = opts.onChange;
+    this.db = openLive(this.livePath, this.busyMs);
   }
 
   close(): void {
@@ -263,6 +280,14 @@ export class Ledger {
     }
   }
 
+  /** Streams with at least one live event that is not in this checkout (changes not merged here yet). */
+  unmergedStreams(): Set<string> {
+    this.refresh();
+    return this.snapshot(() => new Set((this.db.query(
+      "SELECT DISTINCT e.stream FROM events e WHERE NOT EXISTS (SELECT 1 FROM present p WHERE p.id = e.id AND p.worktree = ?)",
+    ).all(this.top) as any[]).map((r) => r.stream as string)));
+  }
+
   // ── Writes ──────────────────────────────────────────────────────────────
 
   append(stream: string, draft: EventDraft, cond: Conditions = {}, hooks: Hooks = {}): Appended {
@@ -291,8 +316,9 @@ export class Ledger {
       this.apply(this.scan());
 
       const problems: string[] = [];
-      const plans = items.map((it) => this.plan(it, problems));
-      if (problems.length) throw new LedgerConflict(`Conflict: ${problems.join("\n")}`);
+      const changes: ChangeSince[] = [];
+      const plans = items.map((it) => this.plan(it, problems, changes));
+      if (problems.length) throw new LedgerConflict(`Conflict: ${problems.join("\n")}`, changes);
 
       const written: string[] = [];
       try {
@@ -348,7 +374,7 @@ export class Ledger {
 
   // ── Internals: planning and writing ─────────────────────────────────────
 
-  private plan(it: BatchItem, problems: string[]): Plan {
+  private plan(it: BatchItem, problems: string[], changes: ChangeSince[]): Plan {
     const { stream, draft } = it;
     const c = it.cond ?? {};
     const live = this.liveEvents(stream);
@@ -362,7 +388,10 @@ export class Ledger {
       throw new LedgerError(`${stream} not found`);
     }
     if (c.ifRev !== undefined && rev !== c.ifRev) {
-      problems.push(`${stream} is at rev ${rev}, you expected rev ${c.ifRev}.` + this.describeSince(stream, c.ifRev));
+      const since = this.changesSince(stream, c.ifRev);
+      changes.push(...since);
+      problems.push(`${stream} is at rev ${rev}, you expected rev ${c.ifRev}.` +
+        (since.length ? "\nChanges since then:\n" + since.map((x) => `  rev ${x.rev}: ${x.summary}`).join("\n") : ""));
     }
     for (const [f, want] of Object.entries(c.ifFields ?? {})) {
       const reg = lf?.fields[f];
@@ -372,7 +401,10 @@ export class Ledger {
         continue;
       }
       const have = lf ? valueOf(lf, f) : "";
-      if (have !== want) problems.push(`${stream}: ${f} is "${have}", you expected "${want}".`);
+      const wants = Array.isArray(want) ? want : [want];
+      if (!wants.includes(have)) {
+        problems.push(`${stream}: ${f} is "${have}", you expected ${wants.length === 1 ? `"${wants[0]}"` : `one of ${wants.map((w) => `"${w}"`).join(", ")}`}.`);
+      }
     }
 
     // Parents = heads of the live view ∪ heads of this branch. The live heads
@@ -663,6 +695,7 @@ export class Ledger {
   // ── Internals: index helpers ────────────────────────────────────────────
 
   private restate(stream: string): { rev: number; state: Folded } | null {
+    this.changed.add(stream);
     const evs = this.liveEvents(stream);
     if (!evs.length) { this.db.run("DELETE FROM streams WHERE stream = ?", [stream]); return null; }
     const { state } = fold(stream, evs);
@@ -705,12 +738,13 @@ export class Ledger {
     return ((this.db.query("SELECT seq FROM sqlite_sequence WHERE name = 'feed'").get() as any)?.seq as number) ?? 0;
   }
 
-  private describeSince(stream: string, rev: number): string {
-    const rows = this.db.query(
+  private changesSince(stream: string, rev: number): ChangeSince[] {
+    return (this.db.query(
       "SELECT f.seq, f.kind, f.actor, f.op, e.json FROM feed f LEFT JOIN events e ON e.id = f.event WHERE f.stream = ? AND f.seq > ? ORDER BY f.seq",
-    ).all(stream, rev) as any[];
-    if (!rows.length) return "";
-    return "\nChanges since then:\n" + rows.map((r) => `  rev ${r.seq}: ${r.kind === "remove" ? "removed: " : ""}${describe(r.json ? JSON.parse(r.json) : { actor: r.actor, op: r.op })}`).join("\n");
+    ).all(stream, rev) as any[]).map((r) => ({
+      rev: r.seq, actor: r.actor, op: r.op,
+      summary: `${r.kind === "remove" ? "removed: " : ""}${describe(r.json ? JSON.parse(r.json) : { actor: r.actor, op: r.op })}`,
+    }));
   }
 
   private meta(key: string): string | undefined {
@@ -722,15 +756,29 @@ export class Ledger {
   }
 
   private locked<T>(fn: () => T): T {
-    return this.db.transaction(fn).immediate();
+    this.changed.clear();
+    let out: T;
+    try {
+      out = this.db.transaction(fn).immediate();
+    } catch (e: any) {
+      this.changed.clear();
+      if (isBusy(e)) throw new LedgerBusy(`The write lock is held by another process; gave up after ${this.busyMs / 1000} s. Nothing was written; retry.`);
+      throw e;
+    }
+    if (this.changed.size && this.onChange) {
+      const streams = [...this.changed].sort();
+      this.changed.clear();
+      this.onChange(streams);
+    }
+    return out;
   }
 
   private tryLocked(fn: () => void): void {
     this.db.exec("PRAGMA busy_timeout = 0;");
     try { this.locked(fn); } catch (e: any) {
-      if (!/SQLITE_BUSY|database is locked/i.test(`${e?.code} ${e?.message}`)) throw e;
+      if (!(e instanceof LedgerBusy)) throw e;
     } finally {
-      this.db.exec("PRAGMA busy_timeout = 15000;");
+      this.db.exec(`PRAGMA busy_timeout = ${this.busyMs};`);
     }
   }
 
@@ -752,17 +800,23 @@ export function describe(e: Partial<LedgerEvent>): string {
 
 // ── Live database ─────────────────────────────────────────────────────────
 
-function openLive(path: string): Database {
+function openLive(path: string, busyMs: number): Database {
   ensureDir(dirname(path));
   const db = new Database(path, { create: true });
-  db.exec("PRAGMA busy_timeout = 15000;");
+  db.exec(`PRAGMA busy_timeout = ${busyMs};`);
   retryBusy(() => {
     const mode = (db.query("PRAGMA journal_mode").get() as any).journal_mode;
     if (mode !== "wal") db.exec("PRAGMA journal_mode = WAL;");
   });
   // FULL: a committed batch must survive power loss, or recovery would undo it.
   db.exec("PRAGMA synchronous = FULL;");
-  if (userVersion(db) !== LIVE_SCHEMA) {
+  const found = userVersion(db);
+  if (found > LIVE_SCHEMA) {
+    db.close();
+    // Rebuilding would make two tkt versions on one machine rebuild each other's store in turn.
+    throw new LedgerError(`The live store ${path} was created by a newer tkt (store schema ${found}, this tkt knows ${LIVE_SCHEMA}). Upgrade tkt.`);
+  }
+  if (found !== LIVE_SCHEMA) {
     db.transaction(() => {
       if (userVersion(db) === LIVE_SCHEMA) return;
       let seq = 0;
@@ -782,12 +836,16 @@ function userVersion(db: Database): number {
   return (db.query("PRAGMA user_version").get() as any).user_version;
 }
 
+function isBusy(e: any): boolean {
+  return /SQLITE_BUSY|database is locked/i.test(`${e?.code} ${e?.message}`);
+}
+
 /** Switching a new file to WAL can fail with SQLITE_BUSY without consulting the busy handler. */
 export function retryBusy(fn: () => void, timeoutMs = 15000): void {
   const deadline = Date.now() + timeoutMs;
   for (let delay = 5; ; delay = Math.min(delay * 2, 200)) {
     try { return fn(); } catch (e: any) {
-      if (!/SQLITE_BUSY|database is locked/i.test(`${e?.code} ${e?.message}`) || Date.now() > deadline) throw e;
+      if (!isBusy(e) || Date.now() > deadline) throw e;
       Bun.sleepSync(delay + Math.random() * delay);
     }
   }
