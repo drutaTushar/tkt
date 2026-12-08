@@ -3,6 +3,7 @@ import { join } from "path";
 import { findRoot, loadConfig, workflowOf, type TktConfig, type Workflow } from "./config";
 import { EXIT, TktError } from "./errors";
 import { warn } from "./out";
+import { renderTickets } from "./view";
 import { EVENT_ID_RE, STREAM_RE, actorSlug, isoFromTs, newStreamId, type EventDraft } from "./ledger/event";
 import type { Folded } from "./ledger/fold";
 import type { Worktree } from "./ledger/git";
@@ -116,13 +117,33 @@ export class Tickets {
     this.actor = actorSlug(raw || process.env.USER || "unknown");
     const busy = Number(process.env.TKT_BUSY_TIMEOUT_MS);
     this.ledger = guard(() => Ledger.open({
-      dir: this.dir, actor: this.actor, onChange: opts.onChange, onWarning: warn,
+      dir: this.dir, actor: this.actor, onWarning: warn,
+      onChange: (streams) => { this.render(streams); opts.onChange?.(streams); },
       ...(busy > 0 ? { busyTimeoutMs: busy } : {}),
     }));
   }
 
   close(): void {
     this.ledger.close();
+  }
+
+  private pending = new Set<string>();
+  private rendering = false;
+
+  /** Keep .tickets/.view in step with the live index (called after every committed change). */
+  private render(streams: string[]): void {
+    for (const s of streams) this.pending.add(s);
+    if (this.rendering) return;
+    this.rendering = true;
+    try {
+      while (this.pending.size) {
+        const batch = [...this.pending];
+        this.pending.clear();
+        renderTickets(this, batch);
+      }
+    } finally {
+      this.rendering = false;
+    }
   }
 
   // ── Reads ───────────────────────────────────────────────────────────────
@@ -367,7 +388,12 @@ export class Tickets {
 
   // ── Views ───────────────────────────────────────────────────────────────
 
-  private toTicket(v: StreamView): Ticket {
+  /** A ledger view as a ticket; `here` is relative to the checkout `top` (default: this one). */
+  ticketOf(v: StreamView, top = this.ledger.top): Ticket {
+    return this.toTicket(v, top);
+  }
+
+  private toTicket(v: StreamView, top = this.ledger.top): Ticket {
     const byId = new Map(v.events.map((e) => [e.id, e]));
     const fields: Record<string, string> = {};
     for (const f of CORE_FIELDS) fields[f] = "";
@@ -376,7 +402,7 @@ export class Tickets {
     for (const [f, reg] of Object.entries(v.fields)) {
       fields[f] = reg.value;
       const e = byId.get(reg.by);
-      written_by[f] = { event: reg.by, actor: e?.actor ?? actorOf(reg.by), at: atOf(reg.by), branches: this.branchesOf(v, reg.by), here: this.isHere(v, reg.by) };
+      written_by[f] = { event: reg.by, actor: e?.actor ?? actorOf(reg.by), at: atOf(reg.by), branches: this.branchesOf(v, reg.by), here: this.isHere(v, reg.by, top) };
       if (reg.alternatives) {
         conflicts[f] = [{ value: reg.value, by: reg.by }, ...reg.alternatives].map((a) => ({
           value: a.value, actor: byId.get(a.by)?.actor ?? actorOf(a.by), event: a.by, branches: this.branchesOf(v, a.by),
@@ -386,7 +412,7 @@ export class Tickets {
     const sets: Record<string, string[]> = { labels: [], depends_on: [], ...v.sets };
     const ts = v.events.map((e) => e.ts).sort();
     const comments = v.events.filter((e) => e.body && !e.bodyIs).map((e) => ({
-      event: e.id, actor: e.actor, at: isoFromTs(e.ts), body: e.body, branches: this.branchesOf(v, e.id), here: this.isHere(v, e.id),
+      event: e.id, actor: e.actor, at: isoFromTs(e.ts), body: e.body, branches: this.branchesOf(v, e.id), here: this.isHere(v, e.id, top),
     }));
     return {
       id: v.stream, rev: v.rev, scope: v.scope, fields, sets,
@@ -401,8 +427,8 @@ export class Tickets {
     return [...new Set((v.where[id] ?? []).map((w: Worktree) => w.branch || "(unknown)"))];
   }
 
-  private isHere(v: StreamView, id: string): boolean {
-    return (v.where[id] ?? []).some((w) => w.top === this.ledger.top);
+  private isHere(v: StreamView, id: string, top = this.ledger.top): boolean {
+    return (v.where[id] ?? []).some((w) => w.top === top);
   }
 }
 

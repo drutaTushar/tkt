@@ -17,7 +17,7 @@ describe("creating and reading", () => {
     expect(t.fields).toMatchObject({ type: "Bug", severity: "Critical", component: "Auth", status: "open", reporter: "tester" });
     expect(t.sets).toEqual({ labels: ["mobile", "regression"], depends_on: [] });
     expect(t.reporter).toBe("tester");
-    const files = readdirSync(join(r, ".tickets"), { recursive: true }).map(String).filter((f) => f.includes(id) && f.endsWith(".md"));
+    const files = readdirSync(join(r, ".tickets"), { recursive: true }).map(String).filter((f) => f.includes(`${id}/`) && f.endsWith(".md")); // event files, not .view/
     expect(files.length).toBe(1);
     expect(readFileSync(join(r, ".tickets", files[0]!), "utf8")).toContain("op: create");
   });

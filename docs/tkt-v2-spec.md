@@ -129,15 +129,21 @@ Each addition exists because a factory cannot do the job safely without it, and 
   - It is a read-only cache of the live view for agents that read files instead of calling tkt.
 - **Format:**
   - Frontmatter with `id`, `rev`, `heads` and `rendered_at`.
-  - A one-line warning: `read-only cache; act with: tkt update <id> --if-rev <rev>`.
-  - A field table, then conflicts, unmerged changes with their branches, the description, and comments.
+  - A one-line warning: `Read-only cache …; act with: tkt update <id> --if-rev <rev>`.
+  - A field table, then conflicts, the changes not merged into *that* checkout (with their branches), the description, and comments.
 - **When it is written:**
-  - Whenever a tkt process changes the live index (a write, or a scan that found changes), it re-renders the changed tickets into every worktree. A ticket that left the live view has its file removed.
-  - `tkt sync` re-renders everything.
-  - `tkt init` installs `post-checkout`, `post-merge` and `post-rewrite` hooks that run `tkt sync --quiet`, so git operations refresh it too.
-  - If `core.hooksPath` points elsewhere (husky and similar), `init` prints the line to add instead of editing foreign hooks.
+  - Whenever a tkt process changes the live index (a write, or a scan that found changes), it re-renders the changed tickets into every worktree, each with its own "not merged here" section. A ticket that left the live view has its file removed.
+  - Rendering runs after the change is committed, outside the write lock. To keep a slow process from leaving an older state on disk, the renderer compares revs afterwards and renders again whatever moved on meanwhile. Measured: 0.6 ms per write with 12 worktrees.
+  - `tkt sync` re-renders every ticket into *this* worktree and removes stale files. It rewrites only files whose content changed (about 100 ms at 1,000 tickets).
+  - Rendering problems (for example an unwritable directory) are warnings; they never fail a command.
+- **Git hooks:**
+  - `tkt init` installs `post-checkout`, `post-merge` and `post-rewrite` hooks that run `tkt sync --quiet`. They cover new worktrees, checkouts, merges, pulls and rebases, where "not merged here" changes without the live index changing.
+  - `init` is idempotent: in an existing project it adds missing `.gitignore` lines, installs or updates the hooks, and renders the view.
+  - Hooks that are not tkt's are never edited, and neither are directories set with `core.hooksPath` (husky and similar). `init` prints the line to add instead.
+  - A hook never fails the git command.
 - **Freshness:**
   - It is as fresh as the last tkt run or git hook on this machine. Nothing refreshes it on a timer.
+  - Git operations without hooks leave it stale until the next tkt command or `tkt sync`: `git reset`, `git stash`, and committing a merge after resolving conflicts.
   - Acting on it is safe only with `--if-rev <rev from the file>`.
 
 ---

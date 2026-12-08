@@ -273,6 +273,30 @@ export class Ledger {
   }
 
   /**
+   * The live view of some streams as the index has it now, without scanning,
+   * for work done in onChange (a scan has just run). null: the stream left
+   * the live view. `worktrees`: the checked-out worktrees the index knows.
+   */
+  peek(streams: string[]): { views: Map<string, StreamView | null>; worktrees: string[] } {
+    return this.snapshot(() => {
+      const views = new Map<string, StreamView | null>();
+      for (const s of streams) {
+        const evs = this.liveEvents(s);
+        if (!evs.length) { views.set(s, null); continue; }
+        const { state, events } = fold(s, evs);
+        views.set(s, { ...state, scope: "live", rev: this.revOf(s), events, where: this.whereOf(s) });
+      }
+      const worktrees = (this.db.query("SELECT top FROM worktrees WHERE top != '' ORDER BY top").all() as any[]).map((r) => r.top as string);
+      return { views, worktrees };
+    });
+  }
+
+  /** Current revs, without scanning (0: not in the live view). */
+  revs(streams: string[]): Map<string, number> {
+    return this.snapshot(() => new Map(streams.map((s) => [s, this.revOf(s)])));
+  }
+
+  /**
    * Change feed after `since` (cursor "epoch:seq"), optionally for one stream.
    * Without `since`, from the start; or with `tail`, the last `limit` rows and the current cursor.
    */

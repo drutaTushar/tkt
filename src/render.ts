@@ -75,3 +75,56 @@ export function renderChanges(rows: ChangeRow[], cursor: string, reset: boolean)
     `${r.seq}\t${short(r.at)}\t${r.ticket}\t${r.kind === "remove" ? "left the live view: " : ""}${r.actor ?? "?"} ${r.op ?? ""}${r.branch ? `\t[${r.branch}]` : ""}`) : ["(no changes)"];
   return `${lines.join("\n")}\ncursor: ${cursor}`;
 }
+
+/**
+ * A ticket as a file in .tickets/.view/ (docs/tkt-v2-spec.md §5): a
+ * read-only cache for agents that read files. Its rev is valid for --if-rev.
+ * `here` flags are relative to the checkout the file is written into.
+ */
+export function renderViewFile(t: Ticket, heads: string[], renderedAt: string): string {
+  const cell = (s: string) => s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  const rows: [string, string][] = [];
+  for (const [k, v] of Object.entries(t.fields)) if (k !== "title" && k !== "description" && v) rows.push([k, v]);
+  for (const [k, xs] of Object.entries(t.sets)) if (xs.length) rows.push([k, xs.join(", ")]);
+  rows.push(["created", t.created_at], ["updated", t.updated_at]);
+
+  const out = [
+    "---",
+    `id: ${t.id}`,
+    `rev: ${t.rev}`,
+    `heads: [${heads.join(", ")}]`,
+    `rendered_at: ${renderedAt}`,
+    "---",
+    `> Read-only cache of the live ticket view; it may be stale. Act with: tkt update ${t.id} --if-rev ${t.rev}`,
+    "",
+    `# ${t.fields.title || "(untitled)"}`,
+    "",
+    "| Field | Value |",
+    "|---|---|",
+    ...rows.map(([k, v]) => `| ${k} | ${cell(v)} |`),
+  ];
+  const conflicts = Object.entries(t.conflicts);
+  if (conflicts.length) {
+    out.push("", "## Conflicts", "");
+    for (const [f, alts] of conflicts) {
+      out.push(`- **${f}**: ` + alts.map((a) => `${JSON.stringify(a.value)} (${a.actor}, on ${where(a.branches)})`).join(" · ") +
+        `. Any new write of ${f} resolves it.`);
+    }
+  }
+  const pending = Object.entries(t.written_by).filter(([, p]) => !p.here);
+  if (pending.length) {
+    out.push("", "## Not merged into this checkout yet", "");
+    for (const [f, p] of pending) {
+      out.push(`- ${f}${f === "description" ? "" : ` = ${JSON.stringify(t.fields[f])}`} (${p.actor}, on ${where(p.branches)})`);
+    }
+  }
+  if (t.warnings.length) out.push("", "## Warnings", "", ...t.warnings.map((w) => `- ${w}`));
+  if (t.fields.description) out.push("", "## Description", "", t.fields.description.trimEnd());
+  if (t.comments.length) {
+    out.push("", `## Comments (${t.comments.length})`);
+    for (const c of t.comments) {
+      out.push("", `**${short(c.at)} · ${c.actor}**${c.here ? "" : ` (on ${where(c.branches)}, not merged here)`}`, "", c.body.trimEnd());
+    }
+  }
+  return out.join("\n") + "\n";
+}
