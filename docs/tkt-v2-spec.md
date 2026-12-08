@@ -71,7 +71,7 @@ The v1 commands keep their names and flags. Changes are in **bold**.
 
 | Command | v2 behaviour |
 |---|---|
-| `init` | As v1. Also adds `.view/` to `.tickets/.gitignore` and installs the view-refresh git hooks (§5). |
+| `init` | As v1. Also adds `.view/` to `.tickets/.gitignore`, installs the view-refresh git hooks (§5), and installs the Claude Code skill in `.claude/skills/tkt/` unless a changed copy is there. |
 | `new [type] …` | As v1. Prints the id; with `--json`, a write result. |
 | `list [filters]` | As v1, plus **`--ready`**, **`--conflicted`**, **`--unmerged`**, **`--branch`**. `--assignee ""` means unassigned. |
 | `show <id>` | Fields, then conflicts with their alternatives, then the branches holding unmerged changes ("status: review, on agent1, not merged"), description and timeline. **`--branch`**. |
@@ -85,7 +85,7 @@ The v1 commands keep their names and flags. Changes are in **bold**.
 | `config …`, `schema` | As v1. `schema` documents the JSON shapes as well. |
 | `sync` | Refresh the index and re-render the view. **`--rebuild`** drops the live store and rebuilds it (new feed epoch). |
 | **`serve`** | Web interface (§6). |
-| **`migrate`** | v1 → v2 (§8). |
+| **`migrate`** | v1 → v2 (§8). Also replaces the skill with this version's, removes the v1 `/tkt` and `/bug` commands, and installs the hooks. |
 | **`version`** | `--json`: `{"tkt": "2.x.y", "contract": 1, "store": <schema>}`. |
 
 **Rules for every command:**
@@ -343,7 +343,8 @@ Each step lands with its tests. The contract tests (`test/contract/`, see the co
 6. `migrate`, then migrate this repository's own tickets as the first real run.
 7. `serve`: API, event stream, security tests (host, origin, content type, If-Match).
 8. Web UI.
-9. Docs: user guide, developer guide, the CLAUDE.md block, the `/tkt` and `/bug` skills, then rebuild the installer.
+9. Docs: user guide, developer guide, the CLAUDE.md block, then rebuild the installer.
+10. The `/tkt` and `/bug` commands become one portable **tkt skill** (`.claude/skills/tkt/`), embedded in the binary: `tkt init` installs it, `tkt migrate` updates it and retires the old commands. It documents the tool, its gotchas and limits; the workflow is left to the user of tkt (a factory, a project's CLAUDE.md).
 
 ---
 

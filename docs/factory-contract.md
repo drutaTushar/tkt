@@ -1,6 +1,6 @@
 # tkt ↔ software factory contract
 
-**Contract version 1** (draft, 2026-12-08, roadmap step 4). It targets tkt v2 (`docs/tkt-v2-spec.md`), which is built on the ledger (`docs/ledger-design.md`). None of it is implemented yet. Every guarantee below will be covered by a contract test before v2 ships (§12).
+**Contract version 1** (2026-12-08). Implemented by tkt 2.0.0-dev (`docs/tkt-v2-spec.md`), which is built on the ledger (`docs/ledger-design.md`). The protocols and guarantees below are exercised by the contract tests in `test/contract/` (§12). Agents learn the tool itself from the tkt skill (§13); this document is for whoever builds the factory around it.
 
 **Who this is for:**
 - the people and agents who build a software factory on top of tkt;
@@ -52,7 +52,7 @@ tkt never schedules, commits, expires a claim, or talks to Claude. The factory n
 |---|---|---|
 | S1 | All agents of a factory on one machine MUST work in **one repository**: its main checkout plus `git worktree add` worktrees. Separate clones are separate repositories, with separate locks and feeds. | The lock and the live view live in the repository's git common dir. |
 | S2 | Every tkt process MUST see the same local filesystem: the same kernel, no NFS/SMB. Containers MUST mount the repository (common dir and every worktree) at the **same absolute paths** as the host. *Containers are untested.* | SQLite locking needs one kernel. Git records worktree paths as absolute paths, and tkt finds worktrees through them. |
-| S3 | All tkt processes on one machine MUST run the **same tkt version**. Upgrade by stopping, replacing the binary, then restarting. | The live store has a schema version. v2 refuses a store from a newer tkt (spec §9.2) instead of rebuilding it in turn. |
+| S3 | All tkt processes on one machine MUST run the **same tkt version**. Upgrade by stopping, replacing the binary, running `tkt migrate` in the control checkout and committing what it changed (the skill, §13), then restarting. | The live store has a schema version. v2 refuses a store from a newer tkt (spec §9.2) instead of rebuilding it in turn. The skill must describe the binary the agents run. |
 | S4 | The remote whose merged work should show before `git pull` MUST be named `origin`. | Only `origin`'s default branch is indexed besides local branches (`docs/ledger-design.md` §5.1). |
 | S5 | Git is required for branch indexing. Tested with git 2.34. | `for-each-ref`, `merge-base`, `diff-tree`, `cat-file`. |
 | S6 | Set `workflow.require_actor: true` in `.tickets/config.yml`. | Without it, an agent with no `TKT_ACTOR` silently records as `$USER`. |
@@ -164,6 +164,7 @@ Consumers MUST ignore fields they do not know: new fields are added without a ve
 | `.tickets/<shard>/<id>/<event>.md` | Event files. The factory MUST commit them and MUST NOT create, edit, rename or delete them by hand. |
 | `.tickets/.view/<id>.md` | Rendered live state. Read-only, possibly stale. Its `rev` is valid for `--if-rev`. |
 | `.tickets/config.yml` | Project config, committed. Writes are validated against the writer's copy. |
+| `.claude/skills/tkt/` | The tkt skill for Claude Code (§13), committed. Installed by `tkt init`, replaced by `tkt migrate`. The factory SHOULD NOT edit it: `migrate` overwrites local changes. |
 | `<git-common-dir>/tkt/` | Live store. MUST NOT be committed, copied or edited. Deleting it is safe (`sync --rebuild` recreates it, with a feed reset). |
 
 ---
@@ -283,7 +284,7 @@ Each guarantee holds when §3 and §9 are respected. The tests named are in `tes
 ## 9. What the factory must do
 
 - [ ] One repository, with worktrees of it; one filesystem; same paths in containers (S1, S2).
-- [ ] The same tkt version everywhere on the machine (S3).
+- [ ] The same tkt version everywhere on the machine, and the committed skill at that version: `tkt migrate` after every upgrade (S3, §13).
 - [ ] `require_actor: true`, and a unique `TKT_ACTOR` per agent run (S6, I1).
 - [ ] Never create, edit or delete files under `.tickets/<shard>/` by hand. Never run `git clean`, `git stash -u` or `git reset --hard` while uncommitted ticket events matter. (`git checkout -- .tickets` and plain `git stash` leave new, untracked event files alone.)
 - [ ] Claim with `tkt claim` inside the agent's worktree; handle exit 3 (P1).
@@ -362,12 +363,25 @@ Measured on this machine (ext4 on NVMe, Bun 1.4.3, disk 99% full), with 1,000 ti
 
 ---
 
-## 13. Agent instruction card
+## 13. The tkt skill and the agent instruction card
 
-Paste this into every agent's instructions:
+Agents get two kinds of instructions, from two owners:
+
+| | **The tkt skill** (`.claude/skills/tkt/`) | **The instruction card** (below) |
+|---|---|---|
+| Owner | tkt: shipped in the binary, installed by `tkt init`, updated by `tkt migrate` | The factory |
+| Says | How to use **the tool**: commands, flags, conditions, exit codes, the live view, branches and conflicts, committing, gotchas and limits; full JSON shapes in its `reference.md` | **The workflow**: which tickets to take, when to claim, which status means what, when to commit, when to stop and report |
+| Reaches agents | Automatically: it is committed, so every worktree has it, and Claude Code loads it when tickets come up | Through the factory's prompt for each agent |
+
+- **K1** The skill deliberately defines no workflow. It tells Claude to follow the project's or the factory's process, and without one to change tickets only when asked. The factory MUST therefore state its process in each agent's instructions; the card below is the minimum.
+- **K2** The factory SHOULD NOT edit the skill to add its rules: `tkt migrate` replaces it. Factory rules belong in the agent prompt or the project's `CLAUDE.md`.
+- **K3** After upgrading tkt, the factory MUST run `tkt migrate` and commit the skill with the upgrade (S3), so that agents never read instructions for a different binary.
+- **K4** The skill does not grant Claude Code permissions. Unattended agents need `tkt` allowed (for example `Bash(./bin/tkt:*)`) in their permission settings.
+
+Paste this into every agent's instructions, adapted to the factory's process:
 
 ```
-Tickets (tkt):
+Tickets (tkt): the tkt skill explains the tool; these are this factory's rules.
 - Your name is $TKT_ACTOR. Never change it.
 - Read:  tkt show <id> --json   (or Read .tickets/.view/<id>.md: read-only, may be stale)
 - Claim: tkt claim <id>         exit 3 = someone else has it: stop, report back

@@ -4,7 +4,7 @@ A ticket system that lives in your git repository. Every action on a ticket (fil
 
 - Command line: `bin/tkt` (`tkt help` lists every command; every command takes `--json`).
 - Web interface: `tkt serve` (board, list, ticket pages; 127.0.0.1 only, for use behind an authenticating proxy).
-- Claude Code skills: `/tkt` and `/bug`.
+- Claude Code skill: `tkt init` installs `.claude/skills/tkt/`, which teaches Claude the tool, its rules and its gotchas (your workflow stays yours).
 
 ## Install in your repository
 
@@ -13,7 +13,7 @@ unzip tkt-installer.zip -d tkt-installer
 cd your-project && bash /path/to/tkt-installer/install.sh
 ```
 
-Then edit `.tickets/config.yml` (components, team, labels, workflow) and commit it. Upgrading from tkt v1: `bin/tkt migrate`.
+Then edit `.tickets/config.yml` (components, team, labels, workflow) and commit it. After upgrading tkt (or from tkt v1): `bin/tkt migrate`.
 
 ## Build from source
 

@@ -3,14 +3,16 @@ import { basename, join } from "path";
 import { findRoot } from "../config";
 import { TktError } from "../errors";
 import { locateRepo } from "../ledger/git";
+import { legacyNotes, skillNotes, syncSkill } from "../skill";
 import { Tickets } from "../tickets";
 import { renderAll } from "../view";
 
 /**
  * tkt init: create .tickets/ with a starter config, or, in a project that has
  * one, bring the rest up to date. Either way it makes sure .tickets/.gitignore
- * covers what must never be committed and installs the git hooks that keep
- * .tickets/.view fresh. Safe to run again at any time.
+ * covers what must never be committed, installs the git hooks that keep
+ * .tickets/.view fresh, and installs the Claude Code skill (never replacing a
+ * changed one: tkt migrate does that). Safe to run again at any time.
  */
 export function cmdInit(cwd: string) {
   let root: string;
@@ -22,6 +24,7 @@ export function cmdInit(cwd: string) {
   if (fresh) writeConfig(root, ticketsDir, configFile);
   const ignored = ensureGitignore(ticketsDir);
   const notes = installHooks(root);
+  notes.push(...skillNotes(syncSkill(root, { overwrite: false })), ...legacyNotes(root, false));
   if (!fresh) {
     try {
       const view = renderAll(Tickets.open({ root }));

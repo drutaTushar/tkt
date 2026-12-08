@@ -10,7 +10,7 @@ This guide is for people using tkt. For running many agents on it, read [`factor
 
 ## 1. Install
 
-You need `git`. The `tkt` binary is self-contained (it includes the Bun runtime and the web interface). `jq` is optional; the `/bug` skill uses it.
+You need `git`. The `tkt` binary is self-contained: it includes the Bun runtime, the web interface and the Claude Code skill.
 
 **From the installer zip:**
 
@@ -20,7 +20,7 @@ cd your-project
 bash /path/to/tkt-installer/install.sh
 ```
 
-The installer copies `bin/tkt` into your project (and adds it to `.gitignore`), runs `tkt init`, copies the report templates into `.tickets/templates/`, and installs the `/tkt` and `/bug` Claude Code skills (into `.claude/commands/` unless you already have them in `~/.claude/commands/`).
+The installer copies `bin/tkt` into your project (and adds it to `.gitignore`), runs `tkt init` (§2), and copies the report templates into `.tickets/templates/`.
 
 **From source:** `bun install && bun run build` produces `bin/tkt`.
 
@@ -33,9 +33,10 @@ The installer copies `bin/tkt` into your project (and adds it to `.gitignore`), 
 `init` is safe to run again. It:
 - creates `.tickets/config.yml` (if missing) and `.tickets/templates/`;
 - adds `.view/`, `.live/` and `*.tmp` to `.tickets/.gitignore`;
-- installs three git hooks (`post-checkout`, `post-merge`, `post-rewrite`) that run `tkt sync --quiet`, so the rendered view follows branch switches and pulls. It never overwrites hooks it did not write; if you already have hooks or use `core.hooksPath`, it prints the line to add yourself.
+- installs three git hooks (`post-checkout`, `post-merge`, `post-rewrite`) that run `tkt sync --quiet`, so the rendered view follows branch switches and pulls. It never overwrites hooks it did not write; if you already have hooks or use `core.hooksPath`, it prints the line to add yourself;
+- installs the Claude Code skill in `.claude/skills/tkt/` (§11). If you have changed your copy, `init` leaves it alone.
 
-Then edit `.tickets/config.yml` for your project (§12) and commit it. Every value written to a ticket is checked against it, so `auth`, `Auth` and `auth-module` cannot drift apart.
+Then edit `.tickets/config.yml` for your project (§12) and commit it together with `.claude/skills/tkt/`. Every value written to a ticket is checked against it, so `auth`, `Auth` and `auth-module` cannot drift apart.
 
 ## 3. File tickets
 
@@ -58,7 +59,7 @@ jq -n --arg d "$DESCRIPTION" '{title: "Login fails", component: "Auth", labels: 
 
 **In the browser:** `tkt serve` (§9), then **New ticket**.
 
-**In Claude Code:** `/bug`. Claude gathers the details from the conversation and files the ticket.
+**In Claude Code:** ask ("file a bug for this"). With the tkt skill (§11), Claude gathers the details from the conversation, asks only for what it cannot infer, and files the ticket.
 
 New ticket ids look like `20261208-fb196e04`: the date and 8 random hex digits.
 
@@ -247,11 +248,15 @@ Then `./bin/tkt report --template mytpl`. Built-in variables: `{{date}}`, `{{pro
 
 ## 11. Claude Code
 
-The installer adds two skills:
-- **`/tkt`**: ticket operations (find, read, update, comment, claim, report) from natural-language requests such as "what's open and critical?" or "close the auth bug".
-- **`/bug`**: files a bug from what you have been discussing, asking only for what it cannot infer.
+`tkt init` installs a Claude Code **skill** in `.claude/skills/tkt/` (`SKILL.md`, plus `reference.md` with every flag, the JSON shapes and the config keys). Commit it: everyone who works in the repository, and every agent's worktree, then gets it. Claude loads it whenever tickets come up, or when you type `/tkt`.
 
-Add the ticket section of this repository's `CLAUDE.md` to your project's, so Claude knows the rules: use tkt for every change, pass `--if-rev`, commit `.tickets` with code, and suggest filing a ticket when it finds a bug. For agents working unattended, use the instruction card in [`factory-contract.md`](factory-contract.md) §13.
+The skill teaches Claude **the tool**: the commands, conditional writes and exit codes, the live view and branches, committing, and the gotchas and limits (never edit `.tickets/` by hand, `--labels` replaces the whole list, every change bumps `rev`, no lock across machines, and so on). It deliberately does **not** define a workflow: when to claim, what each status means, who works on what and when to commit are up to you. Put those rules in your project's `CLAUDE.md`, or in the instructions your agent factory gives each agent (see the instruction card in [`factory-contract.md`](factory-contract.md) §13). Without such rules, the skill tells Claude to change tickets only when asked, and to ask before committing.
+
+Typical requests: "what's open and critical?", "file a bug for this", "close 20261208-fb196e04", "what happened on the auth ticket?", "weekly report".
+
+**Keeping it current.** The skill is built into the binary. After upgrading tkt, run `tkt migrate`: it replaces the skill files with the new version's (review with `git diff .claude/skills/tkt`). If you customise the skill, `init` keeps your copy, but `migrate` replaces it, so keep project-specific rules in `CLAUDE.md` instead.
+
+**Permissions.** The skill does not grant tool permissions, so Claude Code may ask before each `tkt` command. To allow them, add a rule such as `Bash(./bin/tkt:*)` to your Claude Code permission settings.
 
 ## 12. Config reference
 
@@ -323,14 +328,20 @@ Reproduced on Chrome Android too.
 
 The current state of a ticket is computed from its events. A small index (`<git dir>/tkt/`, never committed) makes that fast and provides the write lock and the change feed. It is disposable: tkt keeps it in sync automatically, and `tkt sync --rebuild` recreates it.
 
-## 14. Upgrading from tkt v1
+## 14. Upgrading tkt (and from tkt v1)
 
-tkt v1 kept one markdown file per ticket (`.tickets/<n>/<ID>.md`). tkt v2 refuses to run while such files exist. Convert them once:
+After replacing the binary with a newer tkt, run `tkt migrate`. It is idempotent and does whatever this version needs:
+- converts tkt v1 ticket files, if any (below);
+- replaces `.claude/skills/tkt/` with this version's skill;
+- removes the `/tkt` and `/bug` commands of earlier versions from `.claude/commands/` (recognised by their first line; anything else there is left alone, and a copy goes into the backup). Copies in `~/.claude/commands/` are reported, not touched: delete them yourself, as they clash with the skill;
+- installs the git hooks.
 
 ```bash
 ./bin/tkt migrate --dry-run       # what would happen
-./bin/tkt migrate                 # convert; keeps a backup in <git dir>/tkt/v1-backup/
-git add .tickets && git commit -m "tickets: migrate to tkt v2"
+./bin/tkt migrate                 # do it; keeps a backup in <git dir>/tkt/v1-backup/
+git add .tickets .claude && git commit -m "tkt: migrate to v2"
 ```
+
+tkt v1 kept one markdown file per ticket (`.tickets/<n>/<ID>.md`). tkt v2 refuses to run while such files exist.
 
 Each v1 ticket becomes a creation event recorded as its reporter at its original time, plus one event per comment. The old files are removed (the backup stays local). Migration is idempotent. If a branch still changes a v1 file after the migration, merging it gives a modify/delete conflict: keep the v1 file (`git add` it), run `tkt migrate` again, and commit. Upgrade tkt on every machine and in every agent together: v1 cannot read v2 tickets.

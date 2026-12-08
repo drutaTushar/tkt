@@ -6,6 +6,7 @@
 Tickets live in `.tickets/` as an event record: every action on a ticket (filing, field change, comment, claim) is a small immutable text file, committed with the code it describes. tkt computes the current state from those files. Docs: `docs/user-guide.md`; limits: `docs/limitations.md`.
 
 **Binary**: `./bin/tkt` (`./bin/tkt help` lists every command). Every command takes `--json`; use it when you parse output.
+**Skill**: `.claude/skills/tkt/` is the full guide to using tkt (rules, gotchas, limits, JSON shapes). It is also the skill `tkt init` installs in other repositories, embedded in the binary from this directory: edit it here, rebuild, and `tkt migrate` delivers it.
 **Config**: `.tickets/config.yml` defines the valid components, severities, priorities, types, statuses, labels, environments, team and workflow. Read it before creating or updating tickets; never invent values.
 
 ### Quick reference
@@ -19,8 +20,8 @@ Tickets live in `.tickets/` as an event record: every action on a ticket (filing
 | Ready to work on | `./bin/tkt list --ready` |
 | Conflicted / not merged here | `./bin/tkt list --conflicted` / `./bin/tkt list --unmerged` |
 | SQL query (read-only) | `./bin/tkt query "SELECT ..."` (run `./bin/tkt schema` first) |
-| File a bug | `/bug` skill, or `./bin/tkt new bug --title "..." --severity Major --component Auth` |
-| File with a long description | `jq -n '{title:"...", description:"..."}' \| ./bin/tkt new bug --stdin` |
+| File a bug | `./bin/tkt new bug --title "..." --severity Major --component Auth` |
+| File with a long description | `./bin/tkt new bug --stdin` with a JSON object (`{"title": ..., "description": ...}`) in a quoted heredoc |
 | Update a ticket | `./bin/tkt update <ID> --status closed` |
 | Labels | `./bin/tkt update <ID> --add-label regression --remove-label mobile` |
 | Update only if unchanged | `./bin/tkt update <ID> --status closed --if-rev 4` |

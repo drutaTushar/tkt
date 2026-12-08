@@ -22,7 +22,7 @@ const HELP = `
 tkt ${VERSION}: tickets as an event record in git
 
 Commands:
-  init                          Initialize .tickets/ in this repository
+  init                          Set up .tickets/, git hooks and the Claude Code skill (.claude/skills/tkt); safe to rerun
   new [type] --title "..."      File a ticket: --severity Major --component Auth --labels a,b --depends-on <ID>,...
   new [type] --stdin            Read the fields as a JSON object from stdin
   list [filters]                --status a,b --severity --priority --component --type --assignee --reporter --env --label
@@ -45,7 +45,7 @@ Commands:
   config validate               Check the record and the live view against config.yml
   config dump                   Dump the config as JSON
   schema                        Query tables and valid values (for AI agents)
-  migrate [--dry-run]           Convert v1 ticket files to v2 events (idempotent; keeps a backup)
+  migrate [--dry-run]           Convert v1 ticket files to v2 events; update the skill and hooks (idempotent; keeps a backup)
   serve [--port N]              Web interface on 127.0.0.1 (--allow-host NAME, --actor-header NAME); prints {"url","pid"}
   version                       Versions of tkt, the JSON contract and the live store
 

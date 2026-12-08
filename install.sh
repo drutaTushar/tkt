@@ -15,7 +15,8 @@ chmod +x "$TARGET/bin/tkt"
 echo "  [ok] bin/tkt"
 
 # 2. Init — idempotent: creates .tickets/config.yml if missing, updates
-#    .tickets/.gitignore and installs the git hooks (never overwrites foreign hooks)
+#    .tickets/.gitignore, installs the git hooks (never overwrites foreign hooks)
+#    and the Claude Code skill in .claude/skills/tkt (never overwrites a changed one)
 cd "$TARGET"
 ./bin/tkt init || echo "  [warn] tkt init failed (v1 tickets? run ./bin/tkt migrate, then ./bin/tkt init)"
 
@@ -32,24 +33,7 @@ done
 [[ $new_templates -gt 0 ]] && echo "  [ok] templates ($new_templates files)" \
                             || echo "  [skip] templates already present"
 
-# 4. Claude Code skill commands
-# Prefer global (~/.claude/commands/) — install locally only if neither skill exists there
-GLOBAL_CMD="$HOME/.claude/commands"
-LOCAL_CMD="$TARGET/.claude/commands"
-
-if [[ -f "$GLOBAL_CMD/bug.md" && -f "$GLOBAL_CMD/tkt.md" ]]; then
-  echo "  [skip] Claude commands already in $GLOBAL_CMD"
-elif [[ -f "$LOCAL_CMD/bug.md" && -f "$LOCAL_CMD/tkt.md" ]]; then
-  echo "  [skip] Claude commands already in .claude/commands/"
-else
-  mkdir -p "$LOCAL_CMD"
-  cp "$INSTALLER_DIR/commands/bug.md" "$LOCAL_CMD/bug.md"
-  cp "$INSTALLER_DIR/commands/tkt.md" "$LOCAL_CMD/tkt.md"
-  echo "  [ok] .claude/commands/ (project-local)"
-  echo "       Tip: move to ~/.claude/commands/ to share across all projects"
-fi
-
-# 5. Add bin/tkt to .gitignore (binary, not committed)
+# 4. Add bin/tkt to .gitignore (binary, not committed)
 if git -C "$TARGET" rev-parse --git-dir &>/dev/null 2>&1; then
   GITIGNORE="$TARGET/.gitignore"
   if ! grep -qxF "bin/tkt" "$GITIGNORE" 2>/dev/null; then
@@ -62,8 +46,9 @@ echo ""
 echo "Done. Next steps:"
 echo "  1. Edit .tickets/config.yml — set your project name, team, components and workflow; commit it"
 echo "  2. ./bin/tkt new bug --title \"...\"   file a ticket from the command line"
-echo "  3. /bug in Claude Code              file a ticket from the conversation"
+echo "  3. In Claude Code, ask about tickets: the tkt skill (.claude/skills/tkt) teaches Claude tkt"
 echo "  4. ./bin/tkt serve                  web interface (127.0.0.1; prints its URL)"
 echo "  5. ./bin/tkt report --template summary"
 echo ""
-echo "Upgrading from tkt v1? Run: ./bin/tkt migrate --dry-run, then ./bin/tkt migrate"
+echo "Upgrading from an earlier tkt? Run ./bin/tkt migrate --dry-run, then ./bin/tkt migrate:"
+echo "it converts v1 tickets, updates the skill and replaces the old /tkt and /bug commands."

@@ -44,6 +44,7 @@ src/
   snapshot.ts             In-memory SQLite snapshot for query and report
   serve.ts                tkt serve: HTTP API, server-sent events, security checks
   web-assets.ts           Embeds web/dist/* in the binary
+  skill.ts                Embeds the Claude Code skill; install (init), update and retire v1 commands (migrate)
   markdown.ts, schema.ts  v1 ticket parser, kept only for tkt migrate
   commands/               One file per command (init, new, list, show+log+query, update+comment+claim+release,
                           changes, sync, report, config, schema, migrate)
@@ -53,13 +54,14 @@ src/
     fold.ts               Events → state: registers, observed-remove sets, conflicts
     git.ts                Reads git's own files (worktrees, refs, packed-refs) and runs git for trees and merge bases
     fsutil.ts             Atomic writes, fsync
+.claude/skills/tkt/       The Claude Code skill (SKILL.md, reference.md): this repository's own copy is the source
 web/
   index.html, app.tsx, style.css   The web UI (React 19, plain CSS)
   dist/                   Build output, not committed
 scripts/build-web.ts      Builds web/ into web/dist/
 test/
   ledger/                 The ledger on its own, including multi-process and git scenarios
-  tkt/                    Commands end to end (cli, view, migrate, serve); harness.ts
+  tkt/                    Commands end to end (cli, view, migrate, serve, skill); harness.ts
   contract/               The factory contract: shapes, exit codes, protocols P1–P8, guarantees
   markdown.test.ts        The v1 parser (migrate)
 ```
@@ -151,15 +153,21 @@ Report templates are `.tickets/templates/<name>.sql` (sections introduced by `--
 - **The UI** (`web/app.tsx`) is one React file with hash routing and relative URLs. Ticket text is only ever rendered as text. List refreshes are coalesced (never more than one in flight, cannot be starved by a stream of events), and only the newest response is applied.
 - **Build:** `scripts/build-web.ts` runs `Bun.build` on `web/index.html` into `web/dist/index.{html,js,css}`; `src/web-assets.ts` imports them `with { type: "file" }`, which embeds them in the compiled binary. `bunfig.toml` preloads the build script for `bun test`, so it rebuilds `web/dist` when a source is newer. Do not use Bun's HTML-import routes or pass the HTML to `--compile`: both produce absolute asset URLs that break behind a path prefix (spec §6.5).
 
-## 9. Migration (`commands/migrate.ts`)
+## 9. The Claude Code skill (`.claude/skills/tkt/`, `skill.ts`)
 
-Parses every v1 file first (one failure: nothing is migrated). A new ticket becomes a `migrate` event recorded as its reporter at its `created_at`, plus one `comment` event per comment, each with its original author and time (`appendAs`). A ticket that already exists (a v1 file that arrived later from a branch) is diffed three ways against its first migrate event, so later v2 changes are not reverted; comments already present are matched by author and normalized text. The v1 files are copied to `<git-common-dir>/tkt/v1-backup/<time>/`, then removed.
+The skill is part of the product. Its source is this repository's own `.claude/skills/tkt/`; `src/skill.ts` imports both files `with { type: "text" }`, so they are embedded in the binary. `tkt init` writes them into a repository when missing and never replaces a copy that differs; `tkt migrate` replaces them with the binary's version. `migrate` also removes the `/tkt` and `/bug` command files of earlier versions from the repository's `.claude/commands/`, recognised by their exact first line, with a copy in the backup; copies in the home directory are only reported.
 
-## 10. Making changes
+The skill documents tkt, the tool, and nothing else: no workflow, which belongs to whoever uses tkt (a factory's prompts, a project's CLAUDE.md). When a change alters behaviour that an agent relies on (a flag, an exit code, a JSON field, a rule or a limit), update `SKILL.md` or `reference.md` in the same change. Keep `SKILL.md` short enough to read in full every time it loads; details go in `reference.md`. The skill tests check that what `init` installs is byte-identical to the source.
 
-**A new ticket field.** Add it to `SCALAR_FIELDS` (or `SET_FIELDS`) in `tickets.ts`; to `canonical()` if it is enumerated, with its list in the config and `tkt init`'s template; to the `new`/`update` flags; to `SNAPSHOT_DDL` and `snapshot()`; to `render.ts`; and, if it should be editable in the browser, to `web/app.tsx`. Update the schema text, the user guide and the contract if agents rely on it.
+## 10. Migration (`commands/migrate.ts`)
 
-**A new command.** Add `src/commands/<name>.ts` exporting `cmd<Name>(args)`; parse flags with `parseFlags(args, [...allowed])`; open `Tickets.open()` and close it; print with `print(jsonValue, () => text)`; throw `TktError` for expected failures. Add it to the dispatch and the help text in `cli.ts`, test it in `test/tkt/`, and document it in the user guide.
+Parses every v1 file first (one failure: nothing is migrated). A new ticket becomes a `migrate` event recorded as its reporter at its `created_at`, plus one `comment` event per comment, each with its original author and time (`appendAs`). A ticket that already exists (a v1 file that arrived later from a branch) is diffed three ways against its first migrate event, so later v2 changes are not reverted; comments already present are matched by author and normalized text. The v1 files are copied to `<git-common-dir>/tkt/v1-backup/<time>/`, then removed. Then it brings the rest up to date: the skill (§9), the git hooks, `.tickets/.gitignore`.
+
+## 11. Making changes
+
+**A new ticket field.** Add it to `SCALAR_FIELDS` (or `SET_FIELDS`) in `tickets.ts`; to `canonical()` if it is enumerated, with its list in the config and `tkt init`'s template; to the `new`/`update` flags; to `SNAPSHOT_DDL` and `snapshot()`; to `render.ts`; and, if it should be editable in the browser, to `web/app.tsx`. Update the schema text, the skill's `reference.md`, the user guide and the contract if agents rely on it.
+
+**A new command.** Add `src/commands/<name>.ts` exporting `cmd<Name>(args)`; parse flags with `parseFlags(args, [...allowed])`; open `Tickets.open()` and close it; print with `print(jsonValue, () => text)`; throw `TktError` for expected failures. Add it to the dispatch and the help text in `cli.ts`, test it in `test/tkt/`, and document it in the user guide and the skill.
 
 **A new API route.** Add it in `App.api()` in `serve.ts`, keep it JSON-in/JSON-out, require `If-Match` for anything based on an earlier read, and test it in `test/tkt/serve.test.ts`, including the security checks.
 
@@ -167,7 +175,7 @@ Parses every v1 file first (one failure: nothing is migrated). A new ticket beco
 
 **A new limitation.** Whenever a change reveals something tkt does not do, add it to `limitations.md` in the same change.
 
-## 11. Tests
+## 12. Tests
 
 ```bash
 bun test                                   # everything (builds web/dist first if stale)
@@ -180,12 +188,12 @@ TKT_BIN=$PWD/bin/tkt bun test test/contract test/tkt   # against the compiled bi
 - `test/ledger/driver.ts` runs one ledger operation per process, for races, crashes and lock holding.
 - The contract tests (`test/contract/`) are the factory's guarantee: they run every protocol and guarantee through real processes in real worktrees. tkt does not ship if they fail. Run them against the compiled binary before a release.
 
-## 12. Building and releasing
+## 13. Building and releasing
 
 ```bash
 bun install
 bun run build              # web UI, then the compiled binary bin/tkt (about 90 MB, includes Bun)
-bash build-installer.sh    # tkt-installer.zip: binary, install.sh, templates, the /tkt and /bug skills
+bash build-installer.sh    # tkt-installer.zip: binary (skill embedded), install.sh, templates; OUT=<path> to write elsewhere
 ```
 
 Versions: `VERSION` in `tickets.ts` is the release; `CONTRACT` is the factory contract version. Additive changes (new commands, flags, JSON fields) keep `CONTRACT`; removing or changing anything in the contract's §5, §7 or §8 bumps it, with a migration note. The live store has its own schema version; a newer store is refused by an older tkt, so every tkt on a machine must be upgraded together.

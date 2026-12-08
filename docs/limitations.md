@@ -5,6 +5,7 @@ This is the complete list of what tkt v2 does not do, does only partly, or does 
 Who should read what:
 - **Everyone:** §1–§5.
 - **Running the web interface (`tkt serve`), or putting it behind a proxy:** §12.
+- **Using tkt from Claude Code (the tkt skill):** §13.
 - **Running agents (a factory):** all of it, together with [`factory-contract.md`](factory-contract.md). That contract turns the factory-relevant limits into rules (§3 setup, §7 protocols) and states the measured scale (§11).
 - **Changing tkt:** also the design reasoning in [`ledger-design.md`](ledger-design.md) §10.
 
@@ -105,7 +106,7 @@ Measured numbers and the supported envelope are in the [contract](factory-contra
 | Limitation | What happens | What to do |
 |---|---|---|
 | **Human-readable output can change in any release.** | Scripts parsing it break. | Programs use `--json`. Its shapes are versioned ([contract](factory-contract.md) §5.3). |
-| **No interactive form.** The yad desktop form was removed in v2. | `tkt new` needs `--title` (and other flags) or a JSON object on stdin. | Use the flags, `--stdin`, the `/bug` skill, or the web interface. |
+| **No interactive form.** The yad desktop form was removed in v2. | `tkt new` needs `--title` (and other flags) or a JSON object on stdin. | Use the flags, `--stdin`, Claude Code with the tkt skill, or the web interface. |
 | **`tkt init` creates no report templates.** | `tkt report` has nothing to run in a fresh project. | Copy templates into `.tickets/templates/`. |
 | **`query` is read-only SQL over a snapshot.** | Lists are comma-joined text (`labels`, `depends_on`). `rev` and `branches` are as of that moment. | Change tickets with `update`, `comment`, `claim`. |
 | **`depends_on` is checked only when it is written.** | A dependency that later leaves the live view (it existed only on a branch that was deleted) blocks `--ready` for good; `config validate` warns about it. | Pass `update --depends-on` the remaining list (it sets the whole list). |
@@ -149,3 +150,16 @@ Measured numbers and the supported envelope are in the [contract](factory-contra
 | **Settings are kept per browser origin** (`localStorage`). | Several tkt servers behind one proxy origin share their scope, filter and sort settings. | None needed; reset with Clear. |
 | **Tested with current Chrome only** (headless). | Other browsers are untested; very old ones will not run it (it needs `EventSource` and modern JavaScript). | Report problems. |
 | **No idle shutdown and no service management.** | The server runs until it is sent SIGTERM or SIGINT. | Start and stop it from the proxy or your session. |
+
+## 13. The Claude Code skill
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **It is installed per repository** (`.claude/skills/tkt/`), by `tkt init`. | Repositories where `init` never ran have no skill; Claude knows nothing about tkt there. | Run `tkt init`, and commit the skill. |
+| **It describes tkt the tool, not a workflow.** | Without project or factory rules, Claude changes tickets only when asked and asks before committing; it will not claim or close work on its own initiative. | State your process in `CLAUDE.md` or the agent's instructions ([contract](factory-contract.md) §13). |
+| **`tkt migrate` replaces local edits to the skill.** `init` keeps them, but reports the difference. | Project rules added to the skill are lost at the next upgrade (they stay in git history). | Keep project rules in `CLAUDE.md`. |
+| **The commands of earlier versions are recognised only by their exact first line** (`# Ticket Operations`, `# File a Bug Ticket`) in the repository's `.claude/commands/`. | Renamed or edited copies stay, and copies in `~/.claude/commands/` are only reported. A leftover `/tkt` command clashes with the skill's name and may teach v1 habits. | Delete them by hand. |
+| **It grants no permissions.** | Claude Code may ask before every `tkt` command. | Allow `Bash(./bin/tkt:*)` (or `Bash(tkt:*)`) in Claude Code's permission settings. |
+| **It assumes the binary is `bin/tkt` at the repository root or `tkt` on `PATH`.** | Elsewhere, Claude has to be told where it is. | Say so in `CLAUDE.md`. |
+| **Its examples use bash** (quoted heredocs for long text). | Untested with other shells and on Windows. | Report problems. |
+| **Written for Claude Code's skill format only.** | Other agent tools may not load it. | Point them at `.claude/skills/tkt/SKILL.md` as plain instructions. |

@@ -21,11 +21,10 @@ trap 'rm -rf "$STAGE"' EXIT
 
 cp install.sh                          "$STAGE/install.sh"
 cp bin/tkt                             "$STAGE/tkt"
-mkdir -p "$STAGE/templates" "$STAGE/commands"
+mkdir -p "$STAGE/templates"
 cp .tickets/templates/*.sql            "$STAGE/templates/"
 cp .tickets/templates/*.md             "$STAGE/templates/"
-cp .claude/commands/bug.md             "$STAGE/commands/"
-cp .claude/commands/tkt.md             "$STAGE/commands/"
+# The Claude Code skill is embedded in the binary: tkt init installs it.
 
 # 3. Zip
 rm -f "$OUT"

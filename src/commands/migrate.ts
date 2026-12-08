@@ -1,5 +1,5 @@
 import { copyFileSync, mkdirSync, readFileSync, unlinkSync } from "fs";
-import { basename, dirname, join } from "path";
+import { basename, dirname, join, relative } from "path";
 import { TktError } from "../errors";
 import { parseFlags } from "../flags";
 import { actorSlug, type EventDraft } from "../ledger/event";
@@ -7,13 +7,19 @@ import { parse } from "../markdown";
 import { print, warn } from "../out";
 import type { Ticket as V1Ticket } from "../schema";
 import { Tickets, v1TicketFiles, type Ticket } from "../tickets";
+import { legacyCommands, legacyNotes, removeLegacyCommands, skillNotes, syncSkill } from "../skill";
 import { renderAll } from "../view";
-import { ensureGitignore } from "./init";
+import { ensureGitignore, installHooks } from "./init";
 
 // tkt migrate [--dry-run] (docs/tkt-v2-spec.md §8): v1 ticket files become
 // ledger events. Idempotent: a ticket that already exists as a stream gets
 // only the difference, so a late branch that edited a v1 file can be merged
 // by keeping that file and running migrate again.
+//
+// It also brings the rest of the project up to this tkt version: the Claude
+// Code skill is replaced with this version's (it is committed: git diff shows
+// the change), the /tkt and /bug commands of earlier versions are removed
+// (with a copy in the backup), and the git hooks are installed.
 
 interface Step { draft: EventDraft; actor: string; at: number; create?: boolean }
 interface Plan { file: string; id: string; title: string; kind: "new" | "update" | "unchanged"; steps: Step[]; notes: string[] }
@@ -49,7 +55,11 @@ export function cmdMigrate(args: string[]) {
 
   const plans = parsed.map(({ file, v1 }) => planFor(t, file, v1));
   if (dry) {
-    print({ dry_run: true, tickets: plans.map(summary) }, () => render(plans, true));
+    const skill = syncSkill(t.root, { overwrite: true, dry: true });
+    const commands = legacyCommands(t.root).map((p) => relative(t.root, p));
+    const notes = [...skillNotes(skill, true), ...commands.map((c) => `${c} would be removed (replaced by the skill).`), ...legacyNotes(t.root, true)];
+    print({ dry_run: true, tickets: plans.map(summary), skill, commands_removed: commands, notes },
+      () => [plans.length ? render(plans, true) : "No v1 ticket files.", ...notes].join("\n"));
     return;
   }
 
@@ -67,11 +77,19 @@ export function cmdMigrate(args: string[]) {
   ensureGitignore(t.dir);
   if (plans.length) renderAll(t);
 
-  print({ dry_run: false, tickets: plans.map(summary), backup: plans.length ? backup : null }, () => {
-    if (!plans.length) return "Nothing to migrate: no v1 ticket files.";
-    return `${render(plans, false)}\n\nv1 files are removed; copies are in ${backup}\n` +
-      "Review with: git status .tickets\nThen commit: git add .tickets && git commit -m \"ticket: migrate to v2\"";
-  });
+  const skill = syncSkill(t.root, { overwrite: true });
+  const commands = removeLegacyCommands(t.root, backup).map((p) => relative(t.root, p));
+  const notes = [
+    ...skillNotes(skill), ...commands.map((c) => `${c} removed (replaced by the skill; a copy is in the backup).`),
+    ...legacyNotes(t.root, true), ...installHooks(t.root),
+  ];
+  const backedUp = plans.length || commands.length ? backup : null;
+  print({ dry_run: false, tickets: plans.map(summary), backup: backedUp, skill, commands_removed: commands, notes }, () => [
+    plans.length ? `${render(plans, false)}\n\nv1 files are removed; copies are in ${backup}` : "No v1 ticket files.",
+    ...notes,
+    ...(plans.length || commands.length || skill.some((f) => f.action !== "unchanged")
+      ? ["Review with: git status .tickets .claude", "Then commit: git add .tickets .claude && git commit -m \"tkt: migrate to v2\""] : []),
+  ].join("\n"));
 }
 
 function planFor(t: Tickets, file: string, v1: V1Ticket): Plan {
