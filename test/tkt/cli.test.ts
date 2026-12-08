@@ -98,6 +98,22 @@ describe("updating", () => {
     expect((await ok(r, ["show", id])).sets).toEqual({ labels: ["regression"], depends_on: [dep] });
   });
 
+  test("--add-label / --remove-label change only the named labels, even ones just added elsewhere", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    commitAll(r, "ticket");
+    const wt = worktree(r, "a");
+    await ok(wt, ["update", id, "--add-label", "mobile"], { actor: "agent-a" });
+    await ok(r, ["update", id, "--add-label", "Regression"], { actor: "agent-b" });
+    expect((await ok(r, ["show", id])).sets.labels).toEqual(["mobile", "regression"]);
+    expect((await ok(r, ["log", id])).at(-1)).toMatchObject({ add: { labels: ["regression"] }, remove: {} });
+    await ok(r, ["update", id, "--remove-label", "MOBILE,nope"]);
+    expect((await ok(r, ["show", id])).sets.labels).toEqual(["regression"]);
+    expect(await ok(r, ["update", id, "--add-label", "regression"])).toMatchObject({ changed: false });
+    expect((await tkt(r, ["update", id, "--add-label", "bogus"])).err).toContain('Invalid label "bogus"');
+    expect((await tkt(r, ["update", id, "--labels", "mobile", "--add-label", "regression"])).err).toContain("not both");
+  });
+
   test("depends_on must name existing other tickets", async () => {
     const r = project();
     const id = await newTicket(r);

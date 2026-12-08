@@ -29,6 +29,7 @@ Commands:
   log <ID>                      Every change, oldest first, with who, when and on which branch
   update <ID> --field value     --status --severity --priority --component --assignee --title --type --environment
                                 --affected-version --labels a,b --depends-on <ID>,... --description "..."
+                                --add-label x --remove-label y   (only these; --labels replaces the whole list)
          [--if-rev N]           ...only if the ticket is still at rev N (required with --description)
          [--if field=value]     ...only if fields have these values: --if status=open|review,assignee=
   comment <ID> <text>|--stdin   Add a comment (never conflicts)

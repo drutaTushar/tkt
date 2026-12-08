@@ -36,7 +36,7 @@
 | Ticket part | Ledger representation |
 |---|---|
 | Scalar fields: `title`, `type`, `status`, `severity`, `priority`, `component`, `assignee`, `environment`, `affected_version`, `reproducible`, `repro_rate`, `date_observed`, `screenshot`, `logfile`, unknown keys | `set` registers |
-| `labels` | Set (`add`/`remove`). `--labels a,b` is turned into the add/remove difference against the current labels. |
+| `labels` | Set (`add`/`remove`). `--labels a,b` is turned into the add/remove difference against the current labels; `--add-label`/`--remove-label` record only the named elements. |
 | `depends_on` *(new, decided §11)* | Set of ticket ids |
 | `description` | `body_is: description` (a register holding the event body) |
 | Comment | An event with `op: comment` and a body. It never conflicts. |

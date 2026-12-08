@@ -79,6 +79,9 @@ export interface Change {
   set?: Record<string, string>;
   /** Full new contents of set fields; turned into add/remove against what was read. */
   sets?: Record<string, string[]>;
+  /** Elements to add to / remove from set fields, leaving all others alone. */
+  add?: Record<string, string[]>;
+  remove?: Record<string, string[]>;
   description?: string;
 }
 
@@ -231,6 +234,23 @@ export class Tickets {
       if (a.length) add[k] = a;
       if (r.length) remove[k] = r;
       if (k === "depends_on" && a.length) this.checkDependencies(id, a);
+    }
+    for (const [k, xs] of Object.entries(ch.add ?? {})) {
+      if (ch.sets?.[k]) throw new TktError(`${k}: give either the whole list or elements to add/remove, not both.`);
+      const have = cur.sets[k] ?? [];
+      const a = this.canonicalSet(k, xs).filter((x) => !have.includes(x));
+      if (a.length) add[k] = a;
+      if (k === "depends_on" && a.length) this.checkDependencies(id, a);
+    }
+    for (const [k, xs] of Object.entries(ch.remove ?? {})) {
+      if (ch.sets?.[k]) throw new TktError(`${k}: give either the whole list or elements to add/remove, not both.`);
+      this.canonicalSet(k, []); // known set field?
+      // Match what is there, case-insensitively: a value the config no longer lists can still be removed.
+      const have = cur.sets[k] ?? [];
+      const r = [...new Set(xs.map((x) => x.trim().toLowerCase()).filter(Boolean))]
+        .map((x) => have.find((h) => h.toLowerCase() === x)).filter((x): x is string => x !== undefined);
+      if (r.some((x) => add[k]?.includes(x))) throw new TktError(`${k}: a value cannot be both added and removed.`);
+      if (r.length) remove[k] = r;
     }
     const draft: EventDraft = { op: "update", set, add, remove };
     if (ch.description !== undefined && (ch.description !== cur.fields.description || cur.conflicts.description)) {

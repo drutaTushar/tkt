@@ -8,12 +8,16 @@ import { positional } from "./show";
 const CONDITION_FIELDS = [...SCALAR_FIELDS, ...SET_FIELDS];
 const dash = (f: string) => f.replace(/_/g, "-");
 
-/** tkt update <id> --field value ... [--if-rev N] [--if field=value,...] [--json] */
+/**
+ * tkt update <id> --field value ... [--if-rev N] [--if field=value,...] [--json]
+ * --labels sets the whole list (removing labels it does not name, including
+ * ones just added elsewhere); --add-label / --remove-label touch only those.
+ */
 export function cmdUpdate(args: string[]) {
   const usage = "tkt update <ID> --field value ... [--if-rev N] [--if field=value,...] [--json]";
   const id = positional(args, usage);
   const fieldFlags = [...SCALAR_FIELDS, ...SET_FIELDS, "description"].map(dash);
-  const flags = parseFlags(args.slice(1), [...fieldFlags, "if-rev", "if", "json"]);
+  const flags = parseFlags(args.slice(1), [...fieldFlags, "add-label", "remove-label", "if-rev", "if", "json"]);
   const cond = parseConditions(flags.get("if-rev"), flags.all("if"));
 
   const ch: Change = {};
@@ -24,6 +28,9 @@ export function cmdUpdate(args: string[]) {
   for (const f of SET_FIELDS) {
     if (flags.has(dash(f))) (ch.sets ??= {})[f] = (flags.get(dash(f)) ?? "").split(",");
   }
+  const list = (name: string) => flags.all(name).flatMap((v) => v.split(","));
+  if (flags.has("add-label")) ch.add = { labels: list("add-label") };
+  if (flags.has("remove-label")) ch.remove = { labels: list("remove-label") };
   if (flags.has("description")) {
     // A whole-body rewrite: only against a version the caller has read.
     if (cond.ifRev === undefined) {
@@ -31,7 +38,7 @@ export function cmdUpdate(args: string[]) {
     }
     ch.description = flags.get("description") ?? "";
   }
-  if (!ch.set && !ch.sets && ch.description === undefined) {
+  if (!ch.set && !ch.sets && !ch.add && !ch.remove && ch.description === undefined) {
     throw new TktError(`No fields to update. Use ${fieldFlags.map((f) => "--" + f).join(" ")}`);
   }
   const r = Tickets.open().update(id, ch, cond);

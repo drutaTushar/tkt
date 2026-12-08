@@ -83,7 +83,7 @@ Only the forms listed here are part of the contract. Human-readable output is no
 | `tkt new <type> --json --title … [--field value …]` | Create. |
 | `tkt claim <id> --json [--from <actor>] [--if-rev N]` | Claim, or take over. |
 | `tkt release <id> --json [--from <actor>]` | Give up a claim. |
-| `tkt update <id> --json --field value … [--if-rev N] [--if field=value,…]` | Change fields. `--if status=open\|review` accepts either value; `--if assignee=` means unassigned. |
+| `tkt update <id> --json --field value … [--if-rev N] [--if field=value,…]` | Change fields. `--if status=open\|review` accepts either value; `--if assignee=` means unassigned. Agents SHOULD use `--add-label`/`--remove-label`: `--labels` replaces the whole list as the live view shows it, removing labels another agent just added. |
 | `tkt comment <id> --stdin --json` | Append a comment. |
 | `tkt changes --json [--since <cursor>] [--wait <s>] [--ticket <id>]` | Change feed. |
 | `tkt sync` / `tkt sync --rebuild` | Refresh / rebuild the live index. |
