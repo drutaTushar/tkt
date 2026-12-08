@@ -281,24 +281,27 @@ Two traps found and avoided:
 ## 8. Migration from v1
 
 **`tkt migrate [--dry-run]`:**
+- It reads every v1 file first. If any cannot be read (or ids clash), it stops before writing anything and lists the files to fix.
 - Each v1 file becomes:
-  - a `create` event, with all non-empty fields, labels and the description, dated `created_at`, by the reporter;
+  - a `migrate` event with all non-empty fields, labels and the description, dated `created_at` and recorded as the reporter;
   - one `comment` event per comment, with its original author and time.
 - Unknown v1 keys become fields. v1 `rev` values are dropped.
-- The events are written directly (one ticket gets several events, which a batch does not allow).
-- Then it removes the v1 files with `git rm`, deletes `tickets.db`, and rebuilds the index. The user reviews `git status` and commits.
+- Values that the current `config.yml` does not allow are kept as-is and reported, not refused; `tkt config validate` lists them afterwards.
+- The events are written with the ledger's `appendAs` (a given actor and time; the clock still moves past the parents).
+- Then it deletes the v1 file from the working tree, after copying it to `<git-common-dir>/tkt/v1-backup/<time>/`. Untracked v1 files are not in git, so the copy is the only way back for them.
+- Finally it deletes v1's `tickets.db`, adds the v2 lines to `.tickets/.gitignore` and renders the view. The user reviews `git status .tickets`, then runs `git add .tickets` (which stages the deletions too) and commits.
 
 **It is idempotent:**
-- For a ticket that already exists as a stream, it emits only the difference: one `update` with changed fields, plus the comments not yet present (matched by author and time). Then it removes the v1 file.
-- So a late branch that edited a v1 file merges like this:
+- For a ticket that already exists as a stream, it adds only what a late branch changed in the v1 file. A v1 file holds every field, so the comparison is three-way: values that differ from what the first migration recorded (the base) *and* from the current value are written in one `migrate` event; labels likewise. Later v2 changes to other fields are kept.
+- Comments not yet present are added, matched by author and text.
+- So a late branch that edited a v1 file merges like this (tested):
   - git reports a modify/delete conflict;
-  - keep the v1 file;
+  - keep the v1 file (`git add` it);
   - run `tkt migrate`;
-  - commit.
+  - `git add .tickets` and commit.
 
 **Guards:**
-- v2 refuses every other command while v1 ticket files exist, telling the user to run `tkt migrate`.
-- `migrate` refuses to run with uncommitted changes in `.tickets/`.
+- v2 refuses every other command, except `config validate`, while v1 ticket files exist, telling the user to run `tkt migrate`.
 
 **History:**
 - v1 history stays in `git log` of the old paths.

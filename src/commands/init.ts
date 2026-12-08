@@ -98,7 +98,7 @@ workflow:
 const IGNORE = [".view/", ".live/", "*.tmp"];
 
 /** Append the missing IGNORE lines; returns the ones added. */
-function ensureGitignore(ticketsDir: string): string[] {
+export function ensureGitignore(ticketsDir: string): string[] {
   const path = join(ticketsDir, ".gitignore");
   let text = "";
   try { text = readFileSync(path, "utf8"); } catch {}

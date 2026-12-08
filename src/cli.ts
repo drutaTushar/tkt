@@ -3,6 +3,7 @@ import { cmdChanges } from "./commands/changes";
 import { cmdConfig } from "./commands/config";
 import { cmdInit } from "./commands/init";
 import { cmdList } from "./commands/list";
+import { cmdMigrate } from "./commands/migrate";
 import { cmdNew } from "./commands/new";
 import { cmdReport } from "./commands/report";
 import { cmdSchema } from "./commands/schema";
@@ -43,6 +44,7 @@ Commands:
   config validate               Check the record and the live view against config.yml
   config dump                   Dump the config as JSON
   schema                        Query tables and valid values (for AI agents)
+  migrate [--dry-run]           Convert v1 ticket files to v2 events (idempotent; keeps a backup)
   version                       Versions of tkt, the JSON contract and the live store
 
 Every command takes --json: results as JSON on stdout, errors as JSON on stderr.
@@ -74,6 +76,7 @@ try {
     case "report":  cmdReport(args); break;
     case "config":  cmdConfig(args); break;
     case "schema":  cmdSchema(); break;
+    case "migrate": cmdMigrate(args); break;
     case "version":
     case "--version":
       print({ tkt: VERSION, contract: CONTRACT, store: LIVE_SCHEMA }, `tkt ${VERSION} (contract ${CONTRACT}, store schema ${LIVE_SCHEMA})`);

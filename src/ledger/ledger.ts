@@ -3,7 +3,7 @@ import { randomBytes } from "crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "fs";
 import { basename, dirname, join, relative, resolve } from "path";
 import {
-  EVENT_ID_RE, STREAM_RE, msFromTs, newEventId, normText, parseEvent, serializeEvent, shardOf,
+  EVENT_ID_RE, STREAM_RE, actorSlug, msFromTs, newEventId, normText, parseEvent, serializeEvent, shardOf,
   tsFromMs, validateDraft, type EventDraft, type LedgerEvent,
 } from "./event";
 import { fold, valueOf, type Folded } from "./fold";
@@ -181,6 +181,8 @@ export class Ledger {
   private busyMs: number;
   private onChange?: (streams: string[]) => void;
   private onWarning?: (message: string) => void;
+  /** Set only inside appendAs. */
+  private recordAs: { actor: string; at: number } | null = null;
   /** Streams restated inside the current write transaction. */
   private changed = new Set<string>();
 
@@ -351,6 +353,19 @@ export class Ledger {
   }
 
   /**
+   * Append recorded as another actor at another time, for imports (tkt
+   * migrate). The time still moves past the parents, so the order holds.
+   */
+  appendAs(stream: string, draft: EventDraft, as: { actor: string; at: number }, cond: Conditions = {}): Appended {
+    this.recordAs = { actor: actorSlug(as.actor), at: as.at };
+    try {
+      return this.append(stream, draft, cond);
+    } finally {
+      this.recordAs = null;
+    }
+  }
+
+  /**
    * Append one event to each of several streams, all-or-nothing: every
    * condition is checked before anything is written, and a crash part-way is
    * rolled back on the next open (a journal lists the files being written).
@@ -473,11 +488,12 @@ export class Ledger {
     // history connected when the other branches are not merged into it.
     const bf = branch.length ? fold(stream, branch).state : null;
     const parents = [...new Set([...(lf?.heads ?? []), ...(bf?.heads ?? [])])].sort();
-    let ms = this.now();
+    const actor = this.recordAs?.actor ?? this.actor;
+    let ms = this.recordAs?.at ?? this.now();
     for (const p of parents) ms = Math.max(ms, msFromTs(EVENT_ID_RE.exec(p)![1]!) + 1);
     const ts = tsFromMs(ms);
     const ev: LedgerEvent = {
-      id: newEventId(ts, this.actor), stream, ts, actor: this.actor, op: draft.op.trim(), parents,
+      id: newEventId(ts, actor), stream, ts, actor, op: draft.op.trim(), parents,
       set: { ...(draft.set ?? {}) }, add: { ...(draft.add ?? {}) }, remove: { ...(draft.remove ?? {}) },
       body: normText(draft.body),
     };
