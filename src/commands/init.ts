@@ -52,10 +52,21 @@ defaults:
   priority: P2
   environment: Dev
   type: Bug
+
+# How claims move tickets (tkt claim / release / list --ready).
+workflow:
+  claimable: [open]
+  claimed: in-progress
+  released: open
+  done: [closed, wontfix]
+  require_actor: false   # true: writes fail unless TKT_ACTOR is set (recommended for agent factories)
 `
   );
 
-  writeFileSync(join(ticketsDir, ".gitignore"), "tickets.db\ntickets.db-shm\ntickets.db-wal\n*.tmp\n");
+  writeFileSync(join(ticketsDir, ".gitignore"), GITIGNORE);
 
   console.log("Initialized .tickets/ — edit .tickets/config.yml to set your project values.");
 }
+
+/** Never committed: the rendered view, the live store outside git, temp files. */
+export const GITIGNORE = ".view/\n.live/\n*.tmp\n";

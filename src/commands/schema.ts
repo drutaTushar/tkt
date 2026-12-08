@@ -1,79 +1,61 @@
-import { openStore } from "../store";
+import { SNAPSHOT_DDL } from "../snapshot";
+import { CONTRACT, Tickets } from "../tickets";
 
+/** tkt schema: query tables, valid values, and where the JSON shapes are documented. */
 export function cmdSchema() {
-  const { cfg, db } = openStore();
+  const t = Tickets.open();
+  const { cfg, wf } = t;
+  const v = (arr: string[] | undefined) => (arr ?? []).join(", ");
+  const items = t.list();
 
-  const v = (arr: string[]) => arr.join(", ");
+  console.log(`# tkt query schema
 
-  console.log(`# tickets.db Schema\n`);
+\`tkt query\` and \`tkt report\` run on an in-memory snapshot of the live view
+(\`--branch\`: this checkout only), built on every run. Writes are impossible:
+change tickets with tkt update / comment / claim.
 
-  console.log(`## Table: tickets\n`);
-  console.log(`| Column | Type | Notes |`);
-  console.log(`|---|---|---|`);
-  console.log(`| id | TEXT PK | YYYYMMDD-xxxx, e.g. 20260426-7a23 |`);
-  console.log(`| title | TEXT | |`);
-  console.log(`| type | TEXT | ${v(cfg.types)} |`);
-  console.log(`| status | TEXT | ${v(cfg.statuses)} |`);
-  console.log(`| severity | TEXT | ${v(cfg.severities)} |`);
-  console.log(`| priority | TEXT | ${v(cfg.priorities)} |`);
-  console.log(`| component | TEXT | ${v(cfg.components)} |`);
-  console.log(`| labels | TEXT | comma-separated, values: ${v(cfg.labels)} |`);
-  console.log(`| reporter | TEXT | ${v(cfg.team)} |`);
-  console.log(`| assignee | TEXT | ${v(cfg.team)} |`);
-  console.log(`| reproducible | INTEGER | 0 or 1 |`);
-  console.log(`| repro_rate | REAL | 0–100 |`);
-  console.log(`| environment | TEXT | ${v(cfg.environments)} |`);
-  console.log(`| affected_version | TEXT | |`);
-  console.log(`| date_observed | TEXT | YYYY-MM-DD |`);
-  console.log(`| screenshot | TEXT | file path |`);
-  console.log(`| logfile | TEXT | file path |`);
-  console.log(`| description | TEXT | full markdown body |`);
-  console.log(`| created_at | TEXT | ISO 8601 |`);
-  console.log(`| updated_at | TEXT | ISO 8601 |`);
-  console.log(`| rev | INTEGER | revision, +1 on every tkt write; use with \`tkt update --if-rev\` |`);
-  console.log(`| file_path | TEXT | absolute path of the .md file (source of truth) |`);
+\`\`\`sql${SNAPSHOT_DDL}\`\`\`
 
-  console.log(`\n## Table: comments\n`);
-  console.log(`| Column | Type | Notes |`);
-  console.log(`|---|---|---|`);
-  console.log(`| id | INTEGER PK | autoincrement |`);
-  console.log(`| ticket_id | TEXT FK | → tickets.id |`);
-  console.log(`| author | TEXT | |`);
-  console.log(`| body | TEXT | |`);
-  console.log(`| created_at | TEXT | ISO 8601 |`);
+## Valid values (from .tickets/config.yml)
 
-  console.log(`\n## Table: events (change feed — prefer \`tkt changes\`)\n`);
-  console.log(`| Column | Type | Notes |`);
-  console.log(`|---|---|---|`);
-  console.log(`| seq | INTEGER PK | monotonic |`);
-  console.log(`| at | TEXT | ISO 8601 |`);
-  console.log(`| ticket_id | TEXT | |`);
-  console.log(`| rev | INTEGER | ticket rev after the change |`);
-  console.log(`| actor | TEXT | TKT_ACTOR / $USER; NULL = changed outside tkt (git, direct edit) |`);
-  console.log(`| op | TEXT | create, update, comment, sync, delete |`);
-  console.log(`| data | TEXT | JSON details |`);
+| Column | Values |
+|---|---|
+| type | ${v(cfg.types)} |
+| status | ${v(cfg.statuses)} |
+| severity | ${v(cfg.severities)} |
+| priority | ${v(cfg.priorities)} |
+| component | ${v(cfg.components)} |
+| environment | ${v(cfg.environments)} |
+| labels | comma-separated: ${v(cfg.labels)} |
+| reporter, assignee | actor names (TKT_ACTOR, else $USER); team: ${v(cfg.team)} |
+| depends_on | comma-separated ticket ids |
+| reproducible | 1, 0 or NULL |
+| conflicts | comma-separated fields with concurrent, different values |
+| branches | where the ticket's changes are (worktree branches, unmerged branches, origin/main) |
+| unmerged | 1 if some change is not in this checkout yet |
+| rev | use with \`--if-rev\` |
 
-  console.log(`\nThe DB is a read-only index: \`tkt query\` rejects writes. Change tickets with tkt update/comment.`);
+Workflow: claimable ${v(wf.claimable)} → claim sets ${wf.claimed}; release sets ${wf.released}; done: ${v(wf.done)}.
 
-  console.log(`\n## Example queries\n`);
-  console.log(`\`\`\`sql`);
-  console.log(`-- Open tickets by priority`);
-  console.log(`SELECT id, title, severity, component, assignee`);
-  console.log(`FROM tickets WHERE status = 'open' ORDER BY priority, severity;\n`);
-  console.log(`-- Ticket count by component`);
-  console.log(`SELECT component, COUNT(*) as total,`);
-  console.log(`  SUM(CASE WHEN status='open' THEN 1 ELSE 0 END) as open`);
-  console.log(`FROM tickets GROUP BY component ORDER BY total DESC;\n`);
-  console.log(`-- Recent comments`);
-  console.log(`SELECT c.ticket_id, t.title, c.author, c.body, c.created_at`);
-  console.log(`FROM comments c JOIN tickets t ON c.ticket_id = t.id`);
-  console.log(`ORDER BY c.created_at DESC LIMIT 10;`);
-  console.log(`\`\`\``);
+## Notes
 
-  // Also output row counts so agent knows what it's working with
-  const ticketCount = (db.query("SELECT COUNT(*) as n FROM tickets").get() as any).n;
-  const commentCount = (db.query("SELECT COUNT(*) as n FROM comments").get() as any).n;
-  console.log(`\n## Current data\n`);
-  console.log(`- tickets: ${ticketCount} rows`);
-  console.log(`- comments: ${commentCount} rows`);
+- \`events\` holds every change, oldest first per ticket: sets/adds/removes are JSON.
+- Comments are events too; \`comments\` lists the ones with a body.
+- For programs, prefer \`--json\` on list/show/log/changes: those shapes are
+  contract ${CONTRACT}, documented in docs/factory-contract.md §5.3.
+
+## Example queries
+
+\`\`\`sql
+-- Open tickets by priority
+SELECT id, title, severity, component, assignee FROM tickets WHERE status = 'open' ORDER BY priority, severity;
+-- Who did what this week
+SELECT actor, op, COUNT(*) AS n FROM events WHERE at >= date('now', '-7 days') GROUP BY actor, op ORDER BY n DESC;
+-- Tickets whose changes are not merged here yet
+SELECT id, title, branches FROM tickets WHERE unmerged = 1;
+\`\`\`
+
+## Current data
+
+- tickets: ${items.length}`);
 }

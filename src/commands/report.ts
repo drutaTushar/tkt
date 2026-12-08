@@ -2,14 +2,16 @@ import { join } from "path";
 import { existsSync, readFileSync, readdirSync } from "fs";
 import { TktError } from "../errors";
 import { parseFlags } from "../flags";
-import { openStore } from "../store";
+import { snapshot } from "../snapshot";
+import { Tickets } from "../tickets";
 
 export function cmdReport(args: string[]) {
   const flags = parseFlags(args); // free-form: every --flag becomes a {{flag}} variable
   const template = flags.get("template") || "summary";
   if (!/^[\w-]+$/.test(template)) throw new TktError(`Invalid template name "${template}"`);
-  const { root, cfg, db } = openStore();
-  db.exec("PRAGMA query_only = ON");
+  const t = Tickets.open();
+  const { root, cfg } = t;
+  const db = snapshot(t, flags.has("branch") ? "branch" : "live");
   const templatesDir = join(root, ".tickets", "templates");
   const now = new Date();
 

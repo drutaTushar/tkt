@@ -108,6 +108,8 @@ export interface LedgerOptions {
   busyTimeoutMs?: number;
   /** Called after a committed change with the streams whose live state changed (or that left the live view). */
   onChange?: (streams: string[]) => void;
+  /** Called with problems a scan found (unparsable files, unreadable branches). Reads never fail on them. */
+  onWarning?: (message: string) => void;
 }
 
 /** Test-only fault injection. */
@@ -178,6 +180,7 @@ export class Ledger {
   private memo = new Map<string, any>();
   private busyMs: number;
   private onChange?: (streams: string[]) => void;
+  private onWarning?: (message: string) => void;
   /** Streams restated inside the current write transaction. */
   private changed = new Set<string>();
 
@@ -203,6 +206,7 @@ export class Ledger {
     this.now = opts.now ?? Date.now;
     this.busyMs = opts.busyTimeoutMs ?? 15_000;
     this.onChange = opts.onChange;
+    this.onWarning = opts.onWarning;
     this.db = openLive(this.livePath, this.busyMs);
   }
 
@@ -247,8 +251,32 @@ export class Ledger {
     });
   }
 
-  /** Change feed after `since` (cursor "epoch:seq"). */
-  changes(since?: string, limit = 100): Changes {
+  /** Every stream in the chosen view, with events and locations: one scan, one snapshot. */
+  readAll(opts: { scope?: Scope } = {}): StreamView[] {
+    const scope = opts.scope ?? "live";
+    this.refresh();
+    return this.snapshot(() => {
+      const rows = (scope === "branch"
+        ? this.db.query("SELECT e.stream, e.json FROM present p JOIN events e ON e.id = p.id WHERE p.worktree = ?").all(this.top)
+        : this.db.query("SELECT stream, json FROM events").all()) as any[];
+      const by = new Map<string, LedgerEvent[]>();
+      for (const r of rows) (by.get(r.stream) ?? by.set(r.stream, []).get(r.stream)!).push(JSON.parse(r.json));
+      const where = this.whereOf(null);
+      const revs = new Map((this.db.query("SELECT stream, rev FROM streams").all() as any[]).map((r) => [r.stream as string, r.rev as number]));
+      return [...by.keys()].sort().map((stream) => {
+        const { state, events } = fold(stream, by.get(stream)!);
+        const w: Record<string, Worktree[]> = {};
+        for (const e of events) if (where[e.id]) w[e.id] = where[e.id]!;
+        return { ...state, scope, rev: revs.get(stream) ?? 0, events, where: w };
+      });
+    });
+  }
+
+  /**
+   * Change feed after `since` (cursor "epoch:seq"), optionally for one stream.
+   * Without `since`, from the start; or with `tail`, the last `limit` rows and the current cursor.
+   */
+  changes(since?: string, limit = 100, stream?: string, tail = false): Changes {
     this.refresh();
     return this.snapshot(() => {
       const epoch = this.meta("epoch")!;
@@ -260,7 +288,11 @@ export class Ledger {
         if (m[1] !== epoch) return { cursor: `${epoch}:${head}`, reset: true, rows: [] };
         after = Number(m[2]);
       }
-      const rows = this.db.query("SELECT * FROM feed WHERE seq > ? ORDER BY seq LIMIT ?").all(after, limit) as FeedRow[];
+      const order = !since && tail ? "DESC" : "";
+      const rows = (stream
+        ? this.db.query(`SELECT * FROM feed WHERE seq > ? AND stream = ? ORDER BY seq ${order} LIMIT ?`).all(after, stream, limit)
+        : this.db.query(`SELECT * FROM feed WHERE seq > ? ORDER BY seq ${order} LIMIT ?`).all(after, limit)) as FeedRow[];
+      if (order) return { cursor: `${epoch}:${head}`, reset: false, rows: rows.reverse() };
       const last = rows.length === limit ? rows[rows.length - 1]!.seq : head;
       return { cursor: `${epoch}:${last}`, reset: false, rows };
     });
@@ -345,14 +377,14 @@ export class Ledger {
   /** Drop the live index and rebuild it from the files. Starts a new feed epoch. */
   rebuild(): string[] {
     this.memo.clear();
-    return this.locked(() => {
+    return this.warned(this.locked(() => {
       this.recover();
       this.db.exec("DELETE FROM present; DELETE FROM events; DELETE FROM dirs; DELETE FROM streams; DELETE FROM worktrees; DELETE FROM refs; DELETE FROM feed;");
       this.db.run("DELETE FROM meta WHERE key = 'refsig'");
       this.setMeta("epoch", randomBytes(4).toString("hex"));
       const d = this.scan();
       return [...d.warnings, ...this.apply(d)];
-    });
+    }));
   }
 
   /** Bring the live index in line with all worktrees. Lock-free unless something changed. */
@@ -363,13 +395,18 @@ export class Ledger {
       // Remembering directory fingerprints is an optimisation: never wait for the lock for it.
       const stale = d.fps.filter((f) => f.fp !== null);
       if (stale.length) this.tryLocked(() => this.storeFps(stale));
-      return d.warnings;
+      return this.warned(d.warnings);
     }
-    return this.locked(() => {
+    return this.warned(this.locked(() => {
       this.recover();
       const d2 = this.scan();
       return [...d2.warnings, ...this.apply(d2)];
-    });
+    }));
+  }
+
+  private warned(ws: string[]): string[] {
+    if (this.onWarning) for (const w of ws) this.onWarning(w);
+    return ws;
   }
 
   // ── Internals: planning and writing ─────────────────────────────────────
@@ -391,7 +428,7 @@ export class Ledger {
       const since = this.changesSince(stream, c.ifRev);
       changes.push(...since);
       problems.push(`${stream} is at rev ${rev}, you expected rev ${c.ifRev}.` +
-        (since.length ? "\nChanges since then:\n" + since.map((x) => `  rev ${x.rev}: ${x.summary}`).join("\n") : ""));
+        (since.length ? "\nChanges since then:\n" + since.map((x) => `  rev ${x.rev}: ${x.actor ?? "?"} ${x.op ?? "?"} ${x.summary}`.trimEnd()).join("\n") : ""));
     }
     for (const [f, want] of Object.entries(c.ifFields ?? {})) {
       const reg = lf?.fields[f];
@@ -719,11 +756,13 @@ export class Ledger {
     ).all(top, stream) as any[]).map((r) => JSON.parse(r.json));
   }
 
-  private whereOf(stream: string): Record<string, Worktree[]> {
+  /** Event id → locations, for one stream (or all with null). */
+  private whereOf(stream: string | null): Record<string, Worktree[]> {
     const out: Record<string, Worktree[]> = {};
-    for (const r of this.db.query(
-      "SELECT p.id, p.worktree, w.branch FROM present p LEFT JOIN worktrees w ON w.top = p.worktree WHERE p.stream = ? ORDER BY p.worktree",
-    ).all(stream) as any[]) {
+    const sql = "SELECT p.id, p.worktree, w.branch FROM present p LEFT JOIN worktrees w ON w.top = p.worktree";
+    for (const r of (stream === null
+      ? this.db.query(`${sql} ORDER BY p.worktree`).all()
+      : this.db.query(`${sql} WHERE p.stream = ? ORDER BY p.worktree`).all(stream)) as any[]) {
       const isRef = (r.worktree as string).startsWith("refs/");
       (out[r.id] ??= []).push(isRef ? { top: "", branch: shortRef(r.worktree) } : { top: r.worktree, branch: r.branch ?? "" });
     }
@@ -743,7 +782,7 @@ export class Ledger {
       "SELECT f.seq, f.kind, f.actor, f.op, e.json FROM feed f LEFT JOIN events e ON e.id = f.event WHERE f.stream = ? AND f.seq > ? ORDER BY f.seq",
     ).all(stream, rev) as any[]).map((r) => ({
       rev: r.seq, actor: r.actor, op: r.op,
-      summary: `${r.kind === "remove" ? "removed: " : ""}${describe(r.json ? JSON.parse(r.json) : { actor: r.actor, op: r.op })}`,
+      summary: `${r.kind === "remove" ? "left the live view: " : ""}${r.json ? summarize(JSON.parse(r.json)) : ""}`,
     }));
   }
 
@@ -789,13 +828,19 @@ export class Ledger {
 
 /** One-line summary of an event, for conflict messages and logs. */
 export function describe(e: Partial<LedgerEvent>): string {
+  const what = summarize(e);
+  return `${e.actor ?? "?"} ${e.op ?? "?"}${what ? " " + what : ""}`;
+}
+
+/** What an event changed, without who or which op: `status="closed" +labels:ui`. */
+export function summarize(e: Partial<LedgerEvent>): string {
   const parts: string[] = [];
   for (const [k, v] of Object.entries(e.set ?? {})) parts.push(`${k}=${JSON.stringify(v)}`);
   for (const [k, xs] of Object.entries(e.add ?? {})) for (const x of xs) parts.push(`+${k}:${x}`);
   for (const [k, xs] of Object.entries(e.remove ?? {})) for (const x of xs) parts.push(`-${k}:${x}`);
   if (e.bodyIs) parts.push(`${e.bodyIs} rewritten`);
   else if (e.body) parts.push(JSON.stringify(e.body.length > 120 ? e.body.slice(0, 120) + "…" : e.body));
-  return `${e.actor ?? "?"} ${e.op ?? "?"}${parts.length ? " " + parts.join(" ") : ""}`;
+  return parts.join(" ");
 }
 
 // ── Live database ─────────────────────────────────────────────────────────

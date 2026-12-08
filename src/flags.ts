@@ -15,6 +15,11 @@ export interface Flags {
  * If `allowed` is given, unknown flags are an error — typos must fail loudly,
  * not silently fall back to defaults.
  */
+/** Switches: never take a value, so `--json "text"` leaves "text" positional. */
+export const SWITCHES = new Set([
+  "json", "stdin", "ready", "conflicted", "unmerged", "branch", "rebuild", "quiet", "dry-run",
+]);
+
 export function parseFlags(args: string[], allowed?: string[]): Flags {
   const map = new Map<string, string[]>();
   const positional: string[] = [];
@@ -26,7 +31,7 @@ export function parseFlags(args: string[], allowed?: string[]): Flags {
     const name = (eq >= 0 ? a.slice(2, eq) : a.slice(2)).replace(/_/g, "-");
     let value: string;
     if (eq >= 0) value = a.slice(eq + 1);
-    else if (i + 1 < args.length && !args[i + 1]!.startsWith("--")) value = args[++i]!;
+    else if (!SWITCHES.has(name) && i + 1 < args.length && !args[i + 1]!.startsWith("--")) value = args[++i]!;
     else value = "";
     if (allowed && !allowed.includes(name)) {
       throw new TktError(`Unknown flag --${name}. Allowed: ${allowed.map((f) => "--" + f).join(" ")}`);

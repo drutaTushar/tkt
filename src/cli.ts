@@ -1,48 +1,60 @@
 #!/usr/bin/env bun
-import { cmdInit } from "./commands/init";
+import { cmdChanges } from "./commands/changes";
 import { cmdConfig } from "./commands/config";
-import { cmdNew } from "./commands/new";
+import { cmdInit } from "./commands/init";
 import { cmdList } from "./commands/list";
-import { cmdShow, cmdQuery } from "./commands/show";
-import { cmdUpdate, cmdComment } from "./commands/update";
-import { cmdSync } from "./commands/sync";
+import { cmdNew } from "./commands/new";
 import { cmdReport } from "./commands/report";
 import { cmdSchema } from "./commands/schema";
-import { cmdChanges } from "./commands/changes";
+import { cmdLog, cmdQuery, cmdShow } from "./commands/show";
+import { cmdSync } from "./commands/sync";
+import { cmdClaim, cmdComment, cmdRelease, cmdUpdate } from "./commands/update";
 import { TktError } from "./errors";
+import { LIVE_SCHEMA } from "./ledger/ledger";
+import { fail, out, print } from "./out";
+import { CONTRACT, VERSION } from "./tickets";
 
 const [, , cmd, ...args] = process.argv;
 
 const HELP = `
-tkt — project ticket system
+tkt ${VERSION}: tickets as an event record in git
 
 Commands:
-  init                          Initialize .tickets/ in current repo
-  new [type]                    File a ticket (opens yad form)
-  new [type] --json             Read ticket fields as JSON from stdin
-  new [type] --title "..." --severity Major --component Auth ...
-  list [filters] [--json]       List tickets (--status --severity --priority --component --type --assignee --reporter --env)
-  show <ID>                     Print full ticket
-  update <ID> --field value     Update fields (--status --severity --priority --component --assignee --title
-                                --type --environment --affected-version --labels a,b --description "...")
+  init                          Initialize .tickets/ in this repository
+  new [type] --title "..."      File a ticket: --severity Major --component Auth --labels a,b --depends-on <ID>,...
+  new [type] --stdin            Read the fields as a JSON object from stdin
+  list [filters]                --status a,b --severity --priority --component --type --assignee --reporter --env --label
+                                --assignee "" (unassigned)  --ready  --conflicted  --unmerged  --branch
+  show <ID> [--branch]          The ticket: fields, conflicts, unmerged changes, description, comments
+  log <ID>                      Every change, oldest first, with who, when and on which branch
+  update <ID> --field value     --status --severity --priority --component --assignee --title --type --environment
+                                --affected-version --labels a,b --depends-on <ID>,... --description "..."
          [--if-rev N]           ...only if the ticket is still at rev N (required with --description)
-         [--if field=value]     ...only if fields still have these values, e.g. --if status=open,assignee=
-  comment <ID> <text>           Add a comment (append-only, never conflicts)
-  changes [--since <cursor>]    Change feed: what changed since your cursor (--ticket <ID> --limit N --json)
-  sync                          Fully re-index tickets.db from .md files (normally automatic)
-  query <sql> [--json]          Read-only SQL against tickets.db
-  report --template <name>      Generate markdown report (summary|weekly|component)
-  config get <field> [--yad]    Print config values
-  config validate               Check all tickets against config
-  config dump                   Dump full config as JSON
-  schema                        Print DB schema + valid values (for AI agents)
+         [--if field=value]     ...only if fields have these values: --if status=open|review,assignee=
+  comment <ID> <text>|--stdin   Add a comment (never conflicts)
+  claim <ID> [--from <actor>]   Assign to yourself and start (workflow.claimable → workflow.claimed); idempotent
+  release <ID> [--from <actor>] Give a claim back (→ workflow.released)
+  changes [--since <cursor>]    Change feed (--wait <seconds> --ticket <ID> --limit N)
+  sync [--rebuild]              Refresh the live index now (normally automatic); --rebuild starts it over
+  query <sql> [--branch]        Read-only SQL over a snapshot of the tickets (see: tkt schema)
+  report --template <name>      Markdown report from .tickets/templates (summary|weekly|component)
+  config get <field>            Print config values
+  config validate               Check the record and the live view against config.yml
+  config dump                   Dump the config as JSON
+  schema                        Query tables and valid values (for AI agents)
+  version                       Versions of tkt, the JSON contract and the live store
+
+Every command takes --json: results as JSON on stdout, errors as JSON on stderr.
 
 Environment:
-  TKT_ACTOR                     Name recorded as author/actor (default: $USER). Set one per agent.
+  TKT_ACTOR                     Name recorded on every change (default: $USER). Set one per agent.
 
 Exit codes:
-  0 ok   1 error   3 conflict (ticket changed since you read it)   4 change-feed cursor reset
+  0 ok   1 error   3 conflict (changed since you read it; nothing written)
+  4 change-feed cursor reset   5 busy (write lock not acquired in time; nothing written; retry)
 `;
+
+out.json = args.includes("--json");
 
 try {
   switch (cmd) {
@@ -50,22 +62,33 @@ try {
     case "new":     await cmdNew(args); break;
     case "list":    cmdList(args); break;
     case "show":    cmdShow(args); break;
+    case "log":     cmdLog(args); break;
     case "update":  cmdUpdate(args); break;
-    case "comment": cmdComment(args); break;
-    case "changes": cmdChanges(args); break;
-    case "sync":    cmdSync(); break;
+    case "comment": await cmdComment(args); break;
+    case "claim":   cmdClaim(args); break;
+    case "release": cmdRelease(args); break;
+    case "changes": await cmdChanges(args); break;
+    case "sync":    cmdSync(args); break;
     case "query":   cmdQuery(args); break;
     case "report":  cmdReport(args); break;
     case "config":  cmdConfig(args); break;
     case "schema":  cmdSchema(); break;
-    default:        console.log(HELP); break;
+    case "version":
+    case "--version":
+      print({ tkt: VERSION, contract: CONTRACT, store: LIVE_SCHEMA }, `tkt ${VERSION} (contract ${CONTRACT}, store schema ${LIVE_SCHEMA})`);
+      break;
+    case undefined: case "help": case "--help": case "-h":
+      console.log(HELP);
+      break;
+    default:
+      throw new TktError(`Unknown command "${cmd}". Run tkt help.`);
   }
 } catch (e: any) {
   if (process.env.TKT_DEBUG) console.error(e?.stack ?? e);
   if (e instanceof TktError) {
-    console.error(e.message);
+    fail(e.message, e.code, e.changes);
     process.exit(e.code);
   }
-  console.error(`tkt: ${e?.message ?? e}`);
+  fail(`tkt: ${e?.message ?? e}`, 1);
   process.exit(1);
 }

@@ -1,79 +1,77 @@
 import { TktError } from "../errors";
 import { parseFlags } from "../flags";
-import { isValidId } from "../id";
-import { actor, canonical, fieldValue, mutateTicket, openStore, type Conditions } from "../store";
+import type { Conditions } from "../ledger/ledger";
+import { print, readStdin } from "../out";
+import { SCALAR_FIELDS, SET_FIELDS, Tickets, type Change, type WriteResult } from "../tickets";
+import { positional } from "./show";
 
-const SCALAR_FIELDS = [
-  "status", "severity", "priority", "component", "assignee", "affected_version",
-  "environment", "title", "type",
-];
-const CONDITION_FIELDS = [...SCALAR_FIELDS, "labels", "reporter"];
+const CONDITION_FIELDS = [...SCALAR_FIELDS, ...SET_FIELDS];
+const dash = (f: string) => f.replace(/_/g, "-");
 
+/** tkt update <id> --field value ... [--if-rev N] [--if field=value,...] [--json] */
 export function cmdUpdate(args: string[]) {
-  const id = requireId(args[0], "tkt update <ID> --field value ... [--if-rev N] [--if field=value]");
-  const flagNames = [...SCALAR_FIELDS, "labels", "description"].map((f) => f.replace(/_/g, "-"));
-  const flags = parseFlags(args.slice(1), [...flagNames, "if-rev", "if"]);
-  const store = openStore();
+  const usage = "tkt update <ID> --field value ... [--if-rev N] [--if field=value,...] [--json]";
+  const id = positional(args, usage);
+  const fieldFlags = [...SCALAR_FIELDS, ...SET_FIELDS, "description"].map(dash);
+  const flags = parseFlags(args.slice(1), [...fieldFlags, "if-rev", "if", "json"]);
   const cond = parseConditions(flags.get("if-rev"), flags.all("if"));
 
-  // Validate and canonicalize before taking the lock.
-  const wanted: Record<string, string | string[]> = {};
-  for (const field of SCALAR_FIELDS) {
-    const v = flags.get(field.replace(/_/g, "-"));
-    if (v === undefined) continue;
-    wanted[field] = field === "component" && v === "" ? "" : canonical(store.cfg, field, v);
+  const ch: Change = {};
+  for (const f of SCALAR_FIELDS) {
+    const v = flags.get(dash(f));
+    if (v !== undefined) (ch.set ??= {})[f] = v;
   }
-  if (flags.has("labels")) {
-    wanted.labels = (flags.get("labels") ?? "").split(",").map((l) => l.trim()).filter(Boolean)
-      .map((l) => canonical(store.cfg, "labels", l));
+  for (const f of SET_FIELDS) {
+    if (flags.has(dash(f))) (ch.sets ??= {})[f] = (flags.get(dash(f)) ?? "").split(",");
   }
   if (flags.has("description")) {
-    // Whole-body rewrite: only allowed against a known version.
+    // A whole-body rewrite: only against a version the caller has read.
     if (cond.ifRev === undefined) {
       throw new TktError("--description replaces the whole description; pass --if-rev <rev you read> so a concurrent edit is never overwritten.");
     }
-    wanted.description = flags.get("description") ?? "";
+    ch.description = flags.get("description") ?? "";
   }
-  if (!Object.keys(wanted).length) {
-    throw new TktError("No fields to update. Use --status, --severity, --assignee, --labels, --description, etc.");
+  if (!ch.set && !ch.sets && ch.description === undefined) {
+    throw new TktError(`No fields to update. Use ${fieldFlags.map((f) => "--" + f).join(" ")}`);
   }
-
-  const { ticket, changed } = mutateTicket(store, id, (t) => {
-    const changes: Record<string, [unknown, unknown]> = {};
-    for (const [field, v] of Object.entries(wanted)) {
-      const before = (t as any)[field];
-      const same = Array.isArray(v) ? fieldValue(t, field) === v.join(",") : before === v;
-      if (same) continue;
-      changes[field] = field === "description" ? [null, null] : [before, v];
-      (t as any)[field] = v;
-    }
-    return Object.keys(changes).length ? { op: "update", data: { changes } } : null;
-  }, cond);
-
-  console.log(changed ? `Updated ${id} (rev ${ticket.rev})` : `No changes to ${id} (rev ${ticket.rev})`);
+  const r = Tickets.open().update(id, ch, cond);
+  report(r, r.changed ? `Updated ${id} (rev ${r.rev})` : `No changes to ${id} (rev ${r.rev})`);
 }
 
-export function cmdComment(args: string[]) {
-  const id = requireId(args[0], "tkt comment <ID> <text>");
-  const body = args.slice(1).join(" ").trim();
-  if (!body) throw new TktError("Usage: tkt comment <ID> <text>");
-
-  const store = openStore();
-  // Comments are append-only: they never conflict, so no condition is needed.
-  const { ticket } = mutateTicket(store, id, (t) => {
-    t.comments.push({ author: actor(), body, created_at: new Date().toISOString() });
-    return { op: "comment", data: { n: t.comments.length - 1, excerpt: body.slice(0, 200) } };
-  });
-  console.log(`Comment added to ${id} (rev ${ticket.rev})`);
+/** tkt comment <id> <text> | --stdin [--json]. Comments never conflict. */
+export async function cmdComment(args: string[]) {
+  const usage = "tkt comment <ID> <text> | tkt comment <ID> --stdin";
+  const id = positional(args, usage);
+  const flags = parseFlags(args.slice(1), ["stdin", "json"]);
+  const body = flags.has("stdin") ? await readStdin() : flags.positional.join(" ");
+  if (!body.trim()) throw new TktError(`Usage: ${usage}`);
+  const r = Tickets.open().comment(id, body);
+  report(r, `Comment added to ${id} (rev ${r.rev})`);
 }
 
-function requireId(id: string | undefined, usage: string): string {
-  if (!id || id.startsWith("--")) throw new TktError(`Usage: ${usage}`);
-  if (!isValidId(id)) throw new TktError(`Invalid ticket id "${id}".`);
-  return id;
+/** tkt claim <id> [--from <actor>] [--if-rev N] [--json] */
+export function cmdClaim(args: string[]) {
+  const id = positional(args, "tkt claim <ID> [--from <actor>] [--if-rev N] [--json]");
+  const flags = parseFlags(args.slice(1), ["from", "if-rev", "json"]);
+  const t = Tickets.open();
+  const { ifRev } = parseConditions(flags.get("if-rev"), []);
+  const r = t.claim(id, { ...(flags.has("from") ? { from: flags.get("from")! } : {}), ...(ifRev !== undefined ? { ifRev } : {}) });
+  report(r, r.changed ? `Claimed ${id} for ${t.actor} (rev ${r.rev})` : `${id} is already claimed by you (rev ${r.rev})`);
 }
 
-/** --if-rev N and --if "status=open,assignee=" (repeatable). */
+/** tkt release <id> [--from <actor>] [--json] */
+export function cmdRelease(args: string[]) {
+  const id = positional(args, "tkt release <ID> [--from <actor>] [--json]");
+  const flags = parseFlags(args.slice(1), ["from", "json"]);
+  const r = Tickets.open().release(id, flags.has("from") ? { from: flags.get("from")! } : {});
+  report(r, `Released ${id} (rev ${r.rev})`);
+}
+
+function report(r: WriteResult, text: string) {
+  print(r, r.path ? `${text}\n  commit: ${r.path}` : text);
+}
+
+/** --if-rev N and --if "status=open|review,assignee=" (repeatable; `|` separates accepted values). */
 export function parseConditions(ifRev: string | undefined, ifSpecs: string[]): Conditions {
   const cond: Conditions = {};
   if (ifRev !== undefined) {
@@ -85,10 +83,11 @@ export function parseConditions(ifRev: string | undefined, ifSpecs: string[]): C
       if (!part.trim()) continue;
       const eq = part.indexOf("=");
       const field = (eq < 0 ? part : part.slice(0, eq)).trim().replace(/-/g, "_");
-      if (eq < 0 || !CONDITION_FIELDS.includes(field)) {
-        throw new TktError(`Bad --if condition "${part}". Use field=value with one of: ${CONDITION_FIELDS.join(", ")}`);
+      if (eq < 0 || !(CONDITION_FIELDS as readonly string[]).includes(field)) {
+        throw new TktError(`Bad --if condition "${part}". Use field=value (or field=a|b) with one of: ${CONDITION_FIELDS.join(", ")}`);
       }
-      (cond.ifFields ??= {})[field] = part.slice(eq + 1).trim();
+      const values = part.slice(eq + 1).split("|").map((v) => v.trim());
+      (cond.ifFields ??= {})[field] = values.length === 1 ? values[0]! : values;
     }
   }
   return cond;

@@ -1,6 +1,6 @@
 # File a Bug Ticket
 
-Opens a yad form pre-populated with project config values, saves the ticket as a markdown file in `.tickets/`, and syncs to SQLite. The `tkt` binary handles everything — form construction, config-driven dropdowns, file writing, and DB sync.
+Files a bug with `tkt new bug` and field flags. You gather the details from the conversation; `tkt` validates every value against `.tickets/config.yml` and writes the ticket as an event file under `.tickets/`.
 
 ## When to use
 - User types `/bug`
@@ -9,24 +9,24 @@ Opens a yad form pre-populated with project config values, saves the ticket as a
 
 ## Workflow
 1. Find the repo root: `ROOT=$(git rev-parse --show-toplevel)`
-2. Run `"$ROOT/bin/tkt" new bug` — opens the yad GUI form with dropdowns driven by `.tickets/config.yml`, saves the ticket, and syncs the DB
-3. The command prints the created ticket ID and file path on success
-4. Show the user the ticket ID (e.g. `20260426-7a23`)
-5. Ask: "Commit this ticket now?" If yes:
+2. Read `.tickets/config.yml` for the valid components, severities, priorities, labels and environments.
+3. Work out from the conversation: title, component, severity, priority, labels, environment, affected version, and a description (steps to reproduce, expected vs actual, relevant files and lines). Ask the user only for what you cannot infer.
+4. Create it. Pass the description on stdin so quotes and newlines survive:
+   ```bash
+   jq -n --arg title "..." --arg component Auth --arg severity Major --arg priority P2 \
+         --arg labels "regression" --arg description "$DESCRIPTION" \
+         '{title:$title, component:$component, severity:$severity, priority:$priority, labels:$labels, description:$description}' \
+     | "$ROOT/bin/tkt" new bug --stdin --json
    ```
-   git add .tickets/<shard>/<ID>.md
+   Short tickets can use flags instead: `"$ROOT/bin/tkt" new bug --title "..." --severity Major --component Auth --json`
+5. The JSON result has `id` and `path`. Show the user the ticket id.
+6. Ask: "Commit this ticket now?" If yes:
+   ```
+   git add .tickets
    git commit -m "ticket: add <ID> — <title>"
    ```
 
 ## Notes
-- Form dropdowns are driven by `.tickets/config.yml` — never hardcoded
-- If yad is cancelled, `tkt` exits with an error — report it and stop
-- Do not re-open the form after cancellation
-- Do not modify the ticket file after creation unless the user asks
-
-## If the user wants to file without the GUI
-```bash
-ROOT=$(git rev-parse --show-toplevel)
-"$ROOT/bin/tkt" new bug --title "..." --severity Major --priority P2 --component Auth --labels "regression" --description "..."
-```
-Valid values for each field are in `.tickets/config.yml`.
+- Valid values come from `.tickets/config.yml`, never invent them. An invalid value fails with exit 1 and lists the allowed ones.
+- Never create or edit files under `.tickets/` by hand; always go through `tkt`.
+- People who prefer a form can file tickets in the web interface (`tkt serve`).

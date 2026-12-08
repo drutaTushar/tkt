@@ -1,0 +1,290 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { join } from "path";
+import { CONFIG, cleanup, commitAll, newTicket, ok, project, tkt, worktree } from "./harness";
+
+afterAll(cleanup);
+
+// tkt commands on the ledger: validation, flags, output, the v1 behaviours
+// that must survive. Factory-facing guarantees are in test/contract/.
+
+describe("creating and reading", () => {
+  test("positional type, canonical enum spelling, reporter from TKT_ACTOR, one event file", async () => {
+    const r = project();
+    const id = await newTicket(r, ["--severity", "critical", "--component", "auth", "--labels", "Regression,mobile"]);
+    expect(id).toMatch(/^\d{8}-[0-9a-f]{8}$/);
+    const t = await ok(r, ["show", id]);
+    expect(t.fields).toMatchObject({ type: "Bug", severity: "Critical", component: "Auth", status: "open", reporter: "tester" });
+    expect(t.sets).toEqual({ labels: ["mobile", "regression"], depends_on: [] });
+    expect(t.reporter).toBe("tester");
+    const files = readdirSync(join(r, ".tickets"), { recursive: true }).map(String).filter((f) => f.includes(id) && f.endsWith(".md"));
+    expect(files.length).toBe(1);
+    expect(readFileSync(join(r, ".tickets", files[0]!), "utf8")).toContain("op: create");
+  });
+
+  test("invalid values, unknown fields, unknown flags and bad ids are errors (exit 1), with JSON on stderr", async () => {
+    const r = project();
+    const bad = await tkt(r, ["new", "bug", "--title", "x", "--component", "Nope", "--json"]);
+    expect(bad.code).toBe(1);
+    expect(bad.out).toBe("");
+    expect(bad.errJson).toEqual({ error: expect.stringContaining('Invalid component "Nope"'), code: 1 });
+    expect((await tkt(r, ["new", "bug", "--title", "x", "--sevrity", "Major"])).code).toBe(1);
+    expect((await tkt(r, ["new", "bug", "--title", "x", "--labels", "nope"])).err).toContain('Invalid label "nope"');
+    expect((await tkt(r, ["new", "bug", "--title", " "])).err).toContain("needs a title"); // never an empty ticket
+    expect((await tkt(r, ["new", "bug"])).err).toContain("Usage: tkt new"); // no form any more: flags or --stdin
+    expect((await tkt(r, ["show", "../../etc"])).err).toContain("Invalid ticket id");
+    const missing = await tkt(r, ["show", "20261208-00000000", "--json"]);
+    expect(missing.code).toBe(1);
+    expect(missing.errJson.error).toContain("not found");
+    expect((await tkt(r, ["frobnicate"])).code).toBe(1);
+  });
+
+  test("--stdin (and v1's --json without field flags) read a JSON object; descriptions keep every line", async () => {
+    const r = project();
+    const desc = "keep\n\n---\n\nall of this"; // texts are stored without trailing whitespace
+    const a = await tkt(r, ["new", "bug", "--stdin"], { stdin: JSON.stringify({ title: "From JSON", description: desc, labels: ["mobile"] }) });
+    expect(a.code).toBe(0);
+    const b = await tkt(r, ["new", "bug", "--json"], { stdin: JSON.stringify({ title: "v1 style" }) });
+    expect(b.code).toBe(0);
+    expect(b.json.changed).toBe(true);
+    const id = a.out.match(/Created (\S+):/)![1]!;
+    for (let i = 0; i < 3; i++) await ok(r, ["comment", id, `c${i}`]);
+    await ok(r, ["update", id, "--title", "Login: broken"]);
+    const t = await ok(r, ["show", id]);
+    expect(t.fields.description).toBe(desc);
+    expect(t.fields.title).toBe("Login: broken");
+    expect(t.sets.labels).toEqual(["mobile"]);
+    expect(t.comments.map((c: any) => c.body)).toEqual(["c0", "c1", "c2"]);
+  });
+
+  test("switches never swallow the next word: comment <id> --json <text>", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    const c = await tkt(r, ["comment", id, "--json", "hello", "world"]);
+    expect(c.code).toBe(0);
+    expect((await ok(r, ["show", id])).comments[0].body).toBe("hello world");
+    const s = await tkt(r, ["comment", id, "--stdin", "--json"], { stdin: "line 1\nline 2\n" });
+    expect(s.code).toBe(0);
+    expect((await ok(r, ["show", id])).comments[1].body).toBe("line 1\nline 2");
+  });
+
+  test("log: every event oldest first, with actor, op and changes", async () => {
+    const r = project();
+    const id = await newTicket(r, [], { actor: "alice" });
+    await ok(r, ["claim", id], { actor: "bob" });
+    await ok(r, ["comment", id, "on it"], { actor: "bob" });
+    const log = await ok(r, ["log", id]);
+    expect(log.map((e: any) => [e.actor, e.op])).toEqual([["alice", "create"], ["bob", "claim"], ["bob", "comment"]]);
+    expect(log[1].set).toEqual({ assignee: "bob", status: "in-progress" });
+    expect(log[1].parents).toEqual([log[0].event]);
+    expect(log[2]).toMatchObject({ body: "on it", here: true, branches: ["main"] });
+    expect((await tkt(r, ["log", id])).out).toMatch(/bob\s+claim\s+assignee="bob"/);
+  });
+
+  test("version", async () => {
+    const v = await ok(project(), ["version"]);
+    expect(v).toEqual({ tkt: expect.any(String), contract: 1, store: expect.any(Number) });
+  });
+});
+
+describe("updating", () => {
+  test("labels and depends_on are set to the given list: the difference is recorded", async () => {
+    const r = project();
+    const dep = await newTicket(r);
+    const id = await newTicket(r, ["--labels", "mobile"]);
+    await ok(r, ["update", id, "--labels", "regression", "--depends-on", dep]);
+    const log = await ok(r, ["log", id]);
+    expect(log.at(-1)).toMatchObject({ add: { labels: ["regression"], depends_on: [dep] }, remove: { labels: ["mobile"] } });
+    expect((await ok(r, ["show", id])).sets).toEqual({ labels: ["regression"], depends_on: [dep] });
+  });
+
+  test("depends_on must name existing other tickets", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    expect((await tkt(r, ["update", id, "--depends-on", id])).err).toContain("cannot depend on itself");
+    expect((await tkt(r, ["update", id, "--depends-on", "20261208-00000000"])).err).toContain("not found");
+    expect((await tkt(r, ["new", "task", "--title", "x", "--depends-on", "nope"])).err).toContain("ticket nope not found");
+    expect((await tkt(r, ["new", "task", "--title", "x", "--depends-on", "../x"])).err).toContain("Invalid ticket id");
+  });
+
+  test("a no-op update writes nothing, but still fails if its condition does", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    const same = await ok(r, ["update", id, "--status", "open"]);
+    expect(same).toMatchObject({ changed: false, event: null, path: null });
+    const stale = await tkt(r, ["update", id, "--status", "open", "--if", "status=closed", "--json"]);
+    expect(stale.code).toBe(3);
+    expect((await ok(r, ["log", id])).length).toBe(1);
+  });
+
+  test("--description requires --if-rev; --if accepts one of several values with |", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    expect((await tkt(r, ["update", id, "--description", "new"])).code).toBe(1);
+    const { rev } = await ok(r, ["show", id]);
+    await ok(r, ["update", id, "--description", "new", "--if-rev", String(rev)]);
+    expect((await ok(r, ["show", id])).fields.description).toBe("new");
+    await ok(r, ["update", id, "--status", "review", "--if", "status=open|in-progress"]);
+    const no = await tkt(r, ["update", id, "--status", "closed", "--if", "status=open|in-progress"]);
+    expect(no.code).toBe(3);
+    expect(no.err).toContain('one of "open", "in-progress"');
+    expect((await tkt(r, ["update", id, "--status", "x", "--if", "bogus=1"])).code).toBe(1);
+  });
+
+  test("workflow.require_actor: writes fail without TKT_ACTOR, reads still work", async () => {
+    const r = project(CONFIG + "workflow: {require_actor: true}\n");
+    const id = await newTicket(r);
+    const w = await tkt(r, ["comment", id, "x"], { actor: null });
+    expect(w.code).toBe(1);
+    expect(w.err).toContain("TKT_ACTOR");
+    expect((await tkt(r, ["show", id], { actor: null })).code).toBe(0);
+  });
+
+  test("a workflow naming an unknown status is a config error", async () => {
+    const r = project(CONFIG + "workflow: {claimed: doing}\n");
+    const x = await tkt(r, ["list"]);
+    expect(x.code).toBe(1);
+    expect(x.err).toContain('"doing" is not one of the statuses');
+  });
+});
+
+describe("listing", () => {
+  test("filters: comma lists, empty value = empty field, --label; sorted by priority then severity", async () => {
+    const r = project();
+    const a = await newTicket(r, ["--priority", "P3"]);
+    const b = await newTicket(r, ["--priority", "P0", "--labels", "mobile"]);
+    const c = await newTicket(r, ["--priority", "P0", "--severity", "Blocker"]);
+    await ok(r, ["claim", a], { actor: "x" });
+    expect((await ok(r, ["list"])).map((t: any) => t.id)).toEqual([c, b, a]);
+    expect((await ok(r, ["list", "--assignee", ""])).map((t: any) => t.id)).toEqual([c, b]);
+    expect((await ok(r, ["list", "--status", "open,in-progress"])).length).toBe(3);
+    expect((await ok(r, ["list", "--label", "mobile"])).map((t: any) => t.id)).toEqual([b]);
+    const item = (await ok(r, ["list"]))[0];
+    expect(Object.keys(item).sort()).toEqual(["conflicts", "created_at", "fields", "id", "rev", "sets", "unmerged", "updated_at"]);
+    expect(item.fields.description).toBeUndefined();
+  });
+
+  test("--ready: claimable, unassigned, and every dependency done", async () => {
+    const r = project();
+    const dep = await newTicket(r);
+    const blocked = await newTicket(r, ["--depends-on", dep]);
+    const free = await newTicket(r);
+    const ids = async () => (await ok(r, ["list", "--ready"])).map((t: any) => t.id).sort();
+    expect(await ids()).toEqual([dep, free].sort());
+    await ok(r, ["claim", free], { actor: "a" });
+    expect(await ids()).toEqual([dep]);
+    await ok(r, ["update", dep, "--status", "wontfix"]);
+    expect(await ids()).toEqual([blocked]);
+  });
+
+  test("--branch and --unmerged: changes made in another worktree", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    commitAll(r, "ticket");
+    const wt = worktree(r, "agent1");
+    await ok(wt, ["update", id, "--status", "review"], { actor: "agent1" });
+    expect((await ok(r, ["list", "--unmerged"])).map((t: any) => t.id)).toEqual([id]);
+    expect((await ok(wt, ["list", "--unmerged"]))).toEqual([]);
+    expect((await ok(r, ["show", id])).fields.status).toBe("review");
+    expect((await ok(r, ["show", id, "--branch"])).fields.status).toBe("open");
+    expect((await ok(r, ["list", "--branch"]))[0].fields.status).toBe("open");
+    expect((await tkt(r, ["list"])).out).toContain("⎇");
+  });
+});
+
+describe("query, report, schema, validate", () => {
+  test("query runs on a read-only snapshot with tickets, comments and events", async () => {
+    const r = project();
+    const id = await newTicket(r, ["--labels", "mobile"]);
+    await ok(r, ["comment", id, "hi"], { actor: "bob" });
+    const rows = (await tkt(r, ["query", "SELECT t.id, t.labels, c.author, (SELECT COUNT(*) FROM events e WHERE e.ticket_id = t.id) AS n FROM tickets t JOIN comments c ON c.ticket_id = t.id", "--json"])).json;
+    expect(rows).toEqual([{ id, labels: "mobile", author: "bob", n: 2 }]);
+    const del = await tkt(r, ["query", "DELETE FROM tickets"]);
+    expect(del.code).toBe(1);
+    expect(del.err).toContain("readonly");
+  });
+
+  test("report: shipped templates run unchanged; flag values are escaped inside SQL strings", async () => {
+    const r = project();
+    const shipped = join(import.meta.dir, "..", "..", ".tickets", "templates");
+    for (const f of readdirSync(shipped)) writeFileSync(join(r, ".tickets", "templates", f), readFileSync(join(shipped, f)));
+    writeFileSync(join(r, ".tickets/templates/c.sql"), "-- @section: rows\nSELECT id FROM tickets WHERE component = '{{component}}';\n");
+    writeFileSync(join(r, ".tickets/templates/c.md"), "{{rows}}\n");
+    await newTicket(r, ["--component", "Auth"]);
+    for (const tpl of ["summary", "weekly"]) {
+      const x = await tkt(r, ["report", "--template", tpl]);
+      expect(x.err).toBe("");
+      expect(x.code).toBe(0);
+    }
+    expect((await tkt(r, ["report", "--template", "component", "--component", "Auth"])).code).toBe(0);
+    const q = await tkt(r, ["report", "--template", "c", "--component", "O'Brien"]);
+    expect(q.code).toBe(0);
+    expect(q.out).toContain("_None_");
+  });
+
+  test("schema lists the snapshot tables and the configured values", async () => {
+    const x = await tkt(project(), ["schema"]);
+    expect(x.code).toBe(0);
+    expect(x.out).toContain("CREATE TABLE events");
+    expect(x.out).toContain("Blocker, Critical, Major, Minor, Trivial");
+  });
+
+  test("config validate: unparsable files and values the config no longer allows are errors; conflicts are not", async () => {
+    const r = project();
+    const id = await newTicket(r, ["--component", "API"]);
+    expect((await tkt(r, ["config", "validate"])).out).toContain("1 ticket(s), 1 event file(s) here checked: 0 error(s)");
+    writeFileSync(join(r, ".tickets", "config.yml"), CONFIG.replace("components: [Frontend, Auth, API]", "components: [Frontend, Auth]"));
+    const shard = readdirSync(join(r, ".tickets")).find((d) => /^[0-9a-f]$/.test(d) && readdirSync(join(r, ".tickets", d)).includes(id))!;
+    writeFileSync(join(r, ".tickets", shard, id, "20261208T000000.000Z-x-00000000.md"), "not an event\n");
+    const v = await tkt(r, ["config", "validate"]);
+    expect(v.code).toBe(1);
+    expect(v.err).toContain(`${id}: invalid component "API"`);
+    expect(v.err).toContain("20261208T000000.000Z-x-00000000.md");
+  });
+
+  test("v1 ticket files block every command but validate, which points to tkt migrate", async () => {
+    const r = project();
+    mkdirSync(join(r, ".tickets", "3"));
+    writeFileSync(join(r, ".tickets", "3", "20260426-7a23.md"), "---\nid: 20260426-7a23\ntitle: old\n---\n");
+    const l = await tkt(r, ["list"]);
+    expect(l.code).toBe(1);
+    expect(l.err).toContain("tkt migrate");
+    expect((await tkt(r, ["config", "validate"])).err).toContain("tkt migrate");
+  });
+});
+
+describe("change feed", () => {
+  test("changes: latest rows and a cursor; --since pages; --ticket filters; old epoch → exit 4", async () => {
+    const r = project();
+    const a = await newTicket(r);
+    const c0 = (await ok(r, ["changes"])).cursor;
+    const b = await newTicket(r);
+    await ok(r, ["comment", a, "x"], { actor: "bob" });
+    const page = await ok(r, ["changes", "--since", c0]);
+    expect(page.rows.map((x: any) => [x.ticket, x.op, x.kind, x.branch])).toEqual([[b, "create", "add", "main"], [a, "comment", "add", "main"]]);
+    expect((await ok(r, ["changes", "--since", c0, "--ticket", a])).rows.map((x: any) => x.actor)).toEqual(["bob"]);
+    expect((await ok(r, ["changes", "--since", page.cursor])).rows).toEqual([]);
+    await ok(r, ["sync", "--rebuild"]);
+    const reset = await tkt(r, ["changes", "--since", page.cursor, "--json"]);
+    expect(reset.code).toBe(4);
+    expect(reset.json).toMatchObject({ reset: true, rows: [] });
+  });
+
+  test("changes --wait: returns as soon as another process writes; times out with no rows", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    const c = (await ok(r, ["changes"])).cursor;
+    const t0 = Date.now();
+    const idle = await ok(r, ["changes", "--since", c, "--wait", "1"]);
+    expect(idle).toMatchObject({ cursor: c, rows: [] });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
+    const waiting = tkt(r, ["changes", "--since", c, "--wait", "20", "--ticket", id, "--json"]);
+    await Bun.sleep(300);
+    await newTicket(r); // another ticket: keeps waiting
+    await Bun.sleep(300);
+    await ok(r, ["comment", id, "wake up"], { actor: "bob" });
+    const got = await waiting;
+    expect(got.code).toBe(0);
+    expect(got.json.rows.map((x: any) => [x.ticket, x.op])).toEqual([[id, "comment"]]);
+  }, 30_000);
+});

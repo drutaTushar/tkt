@@ -83,7 +83,7 @@ Only the forms listed here are part of the contract. Human-readable output is no
 | `tkt new <type> --json --title … [--field value …]` | Create. |
 | `tkt claim <id> --json [--from <actor>] [--if-rev N]` | Claim, or take over. |
 | `tkt release <id> --json [--from <actor>]` | Give up a claim. |
-| `tkt update <id> --json --field value … [--if-rev N] [--if field=value,…]` | Change fields. |
+| `tkt update <id> --json --field value … [--if-rev N] [--if field=value,…]` | Change fields. `--if status=open\|review` accepts either value; `--if assignee=` means unassigned. |
 | `tkt comment <id> --stdin --json` | Append a comment. |
 | `tkt changes --json [--since <cursor>] [--wait <s>] [--ticket <id>]` | Change feed. |
 | `tkt sync` / `tkt sync --rebuild` | Refresh / rebuild the live index. |
@@ -97,7 +97,7 @@ Only the forms listed here are part of the contract. Human-readable output is no
 | 1 | Error: bad input, not found, or invalid config. | Fix the call; do not retry blindly. |
 | 3 | **Conflict.** A condition failed: the ticket changed since you read it, it is claimed by someone else, or a field is conflicted. Nothing was written. | Re-read, decide again, then retry or give up. The error lists what changed. |
 | 4 | **Feed reset.** Your cursor is from an older index. | Do a full resync (`list --json`), then continue from the new cursor. |
-| 5 | **Busy.** The write lock was not acquired in 15 s. Nothing was written. | Retry with backoff. |
+| 5 | **Busy.** The write lock was not acquired in 15 s (`TKT_BUSY_TIMEOUT_MS` overrides). Nothing was written. | Retry with backoff. |
 
 If the process is killed or times out on the factory's side, the outcome is unknown. Re-read (`show`, `log`) before retrying. `claim` is idempotent, so retrying it is always safe.
 

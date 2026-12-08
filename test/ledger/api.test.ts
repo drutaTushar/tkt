@@ -31,7 +31,7 @@ describe("ledger additions for tkt v2", () => {
     let err: any;
     try { l.append(S, { op: "update", set: { status: "x" } }, { ifRev: rev }); } catch (e) { err = e; }
     expect(err).toBeInstanceOf(LedgerConflict);
-    expect(err.changes).toEqual([{ rev: expect.any(Number), actor: "other", op: "claim", summary: 'other claim assignee="other"' }]);
+    expect(err.changes).toEqual([{ rev: expect.any(Number), actor: "other", op: "claim", summary: 'assignee="other"' }]);
     expect(err.changes[0].rev).toBeGreaterThan(rev);
   });
 
