@@ -201,6 +201,8 @@ Every edit is conditional on the rev the page showed. If someone changed the tic
 - `--allow-host tickets.example.com` accepts that host name (the proxy's public name); other names are refused, which blocks DNS-rebinding attacks.
 - `--actor-header X-Remote-User` records each write as the user the proxy names in that header. The proxy must strip any copy of the header sent by the client.
 
+**Theme.** The page follows your system's light or dark setting. `--theme dark` (or `light`) fixes it, and so does the environment variable `TKT_THEME=dark`; the flag wins if both are given. The dark theme uses minirex's colours, so tkt looks native in minirex copilot. A host that launches whatever `bin/tkt` a repository has should set `TKT_THEME` rather than pass the flag: a tkt from before this option ignores the variable, but would refuse the unknown flag and not start.
+
 See [`limitations.md`](limitations.md) §12 for what the web interface does not do.
 
 ## 10. Queries and reports

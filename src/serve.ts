@@ -16,16 +16,22 @@ import { ASSETS } from "./web-assets";
 // Routing ignores any path prefix a proxy adds (even one containing "/api/"):
 // the last "/api/meta|events|tickets…" is an API route, embedded assets are
 // matched by file name, and a path ending in "/" is the page.
+//
+// Theme: --theme, else TKT_THEME, else auto (follow the system). A fixed theme
+// is set as data-theme on the page's <html>, so the first paint is right.
+// Hosts such as minirex set TKT_THEME rather than the flag: an older tkt
+// ignores the variable but rejects an unknown flag.
 
 const MAX_BODY = 1 << 20;
+const THEMES = ["auto", "light", "dark"];
 const API_ROUTE = /^.*\/api\/((?:meta|events|tickets)(?:\/.*)?)$/;
 
 export async function cmdServe(args: string[]) {
-  const flags = parseFlags(args, ["port", "allow-host", "actor-header"]);
+  const flags = parseFlags(args, ["port", "allow-host", "actor-header", "theme"]);
   const port = Number(flags.get("port") ?? 0);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new TktError(`--port expects 0-65535, got "${flags.get("port")}"`);
   const t = Tickets.open();
-  const app = new App(t, flags.all("allow-host"), flags.get("actor-header") || null);
+  const app = new App(t, flags.all("allow-host"), flags.get("actor-header") || null, themeOf(flags.get("theme")));
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -53,11 +59,14 @@ class App {
   private clients = 0;
   private scanner: ReturnType<typeof setInterval> | null = null;
   private csp: string;
+  private page: string;
   private allow: string[];
 
-  constructor(private t: Tickets, allowHosts: string[], private actorHeader: string | null) {
+  constructor(private t: Tickets, allowHosts: string[], private actorHeader: string | null, theme: string) {
     this.allow = allowHosts.map((h) => h.trim().toLowerCase()).filter(Boolean);
-    this.csp = cspFor(ASSETS["index.html"]!.path);
+    const html = readFileSync(ASSETS["index.html"]!.path, "utf8");
+    this.csp = cspFor(html);
+    this.page = theme === "auto" ? html : html.replace(/<html\b/i, `<html data-theme="${theme}"`);
   }
 
   close() {
@@ -105,7 +114,7 @@ class App {
       "content-type": a.type, "cache-control": "no-cache", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
     };
     if (name === "index.html") Object.assign(headers, { "content-security-policy": this.csp, "x-frame-options": "DENY" });
-    return new Response(Bun.file(a.path), { headers });
+    return new Response(name === "index.html" ? this.page : Bun.file(a.path), { headers });
   }
 
   // ── API ─────────────────────────────────────────────────────────────────
@@ -356,9 +365,22 @@ function uncommitted(t: Tickets): number | null {
   return r.stdout.toString().split("\n").filter((l) => l && event.test(l.slice(3)) && !l.includes("/.view/")).length;
 }
 
+/** --theme, else TKT_THEME, else auto. An unknown TKT_THEME only warns: a host may
+ *  name a theme this tkt doesn't have, and the board should still start. */
+function themeOf(flag: string | undefined): string {
+  if (flag !== undefined) {
+    const v = flag.trim().toLowerCase();
+    if (!THEMES.includes(v)) throw new TktError(`--theme expects auto, light or dark, got "${flag}"`);
+    return v;
+  }
+  const v = (process.env.TKT_THEME ?? "").trim().toLowerCase();
+  if (!v || THEMES.includes(v)) return v || "auto";
+  warn(`TKT_THEME="${process.env.TKT_THEME}" is not a theme (auto, light, dark); using auto`);
+  return "auto";
+}
+
 /** CSP for the page: its own files, plus its one inline script (by hash). */
-function cspFor(indexPath: string): string {
-  const html = readFileSync(indexPath, "utf8");
+function cspFor(html: string): string {
   const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
     .map((m) => `'sha256-${new Bun.CryptoHasher("sha256").update(m[1]!).digest("base64")}'`);
   return [

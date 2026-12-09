@@ -153,7 +153,7 @@ Each addition exists because a factory cannot do the job safely without it, and 
 ### 6.1 `tkt serve`
 
 ```
-tkt serve [--port N] [--allow-host HOST]... [--actor-header NAME]
+tkt serve [--port N] [--allow-host HOST]... [--actor-header NAME] [--theme auto|light|dark]
 ```
 
 - **Process:**
@@ -171,6 +171,9 @@ tkt serve [--port N] [--allow-host HOST]... [--actor-header NAME]
 - **Actor:**
   - It is the value of the `--actor-header` header when that flag is given and the header is present; otherwise the server's own `TKT_ACTOR` or `$USER`.
   - The proxy must strip any client-supplied copy of that header. This is the proxy's job, and it is in the integration notes.
+- **Theme:**
+  - `--theme`, else the `TKT_THEME` environment variable, else `auto`: follow the browser's `prefers-color-scheme`. `light` or `dark` is set as `data-theme` on the page's `<html>`, so the first paint is right.
+  - The dark palette is minirex's (GitHub dark). Hosts set `TKT_THEME`, not the flag: older binaries ignore the variable but reject unknown flags. An unknown `TKT_THEME` value only warns and uses `auto`; an unknown `--theme` is an error.
 
 ### 6.2 Security (no auth does not mean no defences)
 

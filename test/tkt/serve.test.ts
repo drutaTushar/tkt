@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { DRIVER } from "../ledger/helpers";
-import { cleanup, commitAll, newTicket, ok, project, spawn, worktree } from "./harness";
+import { cleanup, commitAll, newTicket, ok, project, spawn, tkt, worktree } from "./harness";
 
 // tkt serve (docs/tkt-v2-spec.md §6): HTTP API, event stream, defences.
 
@@ -122,6 +122,29 @@ describe("tkt serve", () => {
     expect((await send(`${url}api/tickets`, "POST", { fields: { title: "" } })).status).toBe(400);
     expect((await send(`${url}api/tickets`, "POST", { fields: { nope: "1", title: "x" } })).status).toBe(400);
     expect((await fetch(`${url}api/nothing`)).status).toBe(404);
+  });
+
+  test("theme: auto by default; --theme, else TKT_THEME, fixes it on <html>; the CSP still matches", async () => {
+    const r = project();
+    const sha = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("base64");
+    const htmlTag = async (args: string[], env: Record<string, string>) => {
+      const s = await serve(r, args, env);
+      const page = await fetch(s.url);
+      const html = await page.text();
+      expect(page.headers.get("content-security-policy")).toContain(`'sha256-${sha(/<script>([\s\S]*?)<\/script>/.exec(html)![1]!)}'`);
+      return { tag: /<html[^>]*>/.exec(html)![0], proc: s.proc };
+    };
+    expect((await htmlTag([], { TKT_THEME: "" })).tag).toBe('<html lang="en">');
+    expect((await htmlTag(["--theme", "dark"], { TKT_THEME: "" })).tag).toBe('<html data-theme="dark" lang="en">');
+    expect((await htmlTag([], { TKT_THEME: "Light" })).tag).toBe('<html data-theme="light" lang="en">');
+    expect((await htmlTag(["--theme", "auto"], { TKT_THEME: "dark" })).tag).toBe('<html lang="en">'); // the flag wins
+    // A host may name a theme this tkt lacks: a warning, and the board still starts.
+    const odd = await htmlTag([], { TKT_THEME: "solarized" });
+    expect(odd.tag).toBe('<html lang="en">');
+    expect(new TextDecoder().decode((await odd.proc.stderr.getReader().read()).value)).toContain('TKT_THEME="solarized" is not a theme');
+    const bad = await tkt(r, ["serve", "--theme", "blue"]);
+    expect(bad.code).toBe(1);
+    expect(bad.err).toContain('--theme expects auto, light or dark, got "blue"');
   });
 
   test("--actor-header: writes are recorded as the proxy's user; without the header, as the server", async () => {

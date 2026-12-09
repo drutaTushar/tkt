@@ -46,13 +46,15 @@ Commands:
   config dump                   Dump the config as JSON
   schema                        Query tables and valid values (for AI agents)
   migrate [--dry-run]           Convert v1 ticket files to v2 events; update the skill and hooks (idempotent; keeps a backup)
-  serve [--port N]              Web interface on 127.0.0.1 (--allow-host NAME, --actor-header NAME); prints {"url","pid"}
+  serve [--port N]              Web interface on 127.0.0.1 (--allow-host NAME, --actor-header NAME,
+                                --theme auto|light|dark); prints {"url","pid"}
   version                       Versions of tkt, the JSON contract and the live store
 
 Every command takes --json: results as JSON on stdout, errors as JSON on stderr.
 
 Environment:
   TKT_ACTOR                     Name recorded on every change (default: $USER). Set one per agent.
+  TKT_THEME                     Web interface theme when serve has no --theme: auto (default), light, dark
 
 Exit codes:
   0 ok   1 error   3 conflict (changed since you read it; nothing written)

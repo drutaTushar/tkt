@@ -148,6 +148,7 @@ Measured numbers and the supported envelope are in the [contract](factory-contra
 | **No claim or release buttons** (by design: claims are a factory primitive). | Status and assignee can still be set by hand. | `tkt claim` / `tkt release`. |
 | **Dragging cards needs a mouse.** | Touch screens cannot drag. | Change the status on the ticket page. |
 | **Settings are kept per browser origin** (`localStorage`). | Several tkt servers behind one proxy origin share their scope, filter and sort settings. | None needed; reset with Clear. |
+| **Two themes: light and dark.** The page follows the system setting unless `--theme` or `TKT_THEME` fixes one. | A host with its own colours cannot match them exactly; the dark theme matches minirex. | Pick the nearer theme. |
 | **Tested with current Chrome only** (headless). | Other browsers are untested; very old ones will not run it (it needs `EventSource` and modern JavaScript). | Report problems. |
 | **No idle shutdown and no service management.** | The server runs until it is sent SIGTERM or SIGINT. | Start and stop it from the proxy or your session. |
 

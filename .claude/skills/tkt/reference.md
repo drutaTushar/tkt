@@ -25,7 +25,7 @@ Every command takes `--json`: results as JSON on stdout, errors as JSON on stder
 | `tkt schema` | SQL tables and this project's valid values. |
 | `tkt config validate` / `config get <key>` / `config dump` | Check everything against the config / print config values. |
 | `tkt migrate [--dry-run]` | Convert tkt v1 ticket files; update this skill and the git hooks. |
-| `tkt serve [--port N] [--allow-host NAME]... [--actor-header NAME]` | Web interface on 127.0.0.1; prints `{"url","pid"}`. |
+| `tkt serve [--port N] [--allow-host NAME]... [--actor-header NAME] [--theme auto\|light\|dark]` | Web interface on 127.0.0.1; prints `{"url","pid"}`. |
 | `tkt version` | Versions of tkt, the JSON contract and the index. |
 
 ### Field flags (`new` and `update`)
@@ -66,6 +66,7 @@ Both: `--title`, `--type`, `--severity`, `--priority`, `--component`, `--assigne
 |---|---|
 | `TKT_ACTOR` | Name recorded on every change (default `$USER`); normalised to lowercase `[a-z0-9._-]`, at most 32 characters |
 | `TKT_BUSY_TIMEOUT_MS` | How long a write waits for the lock before exit 5 |
+| `TKT_THEME` | `tkt serve`'s theme when `--theme` is not given: `auto` (follow the system), `light`, `dark` |
 
 ## JSON shapes (contract 1)
 
