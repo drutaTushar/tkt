@@ -50,7 +50,7 @@ describe("tkt serve", () => {
     const html = await page.text();
     const inline = /<script>([\s\S]*?)<\/script>/.exec(html)![1]!;
     expect(csp).toContain(`'sha256-${new Bun.CryptoHasher("sha256").update(inline).digest("base64")}'`);
-    for (const asset of ["index.js", "index.css"]) {
+    for (const asset of ["index.js", "index.css", "icon.svg"]) {
       expect(html).toContain(`./${asset}`);
       expect((await fetch(`${url}proxy/8080/${asset}`)).status).toBe(200);
     }

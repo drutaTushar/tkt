@@ -7,7 +7,7 @@ import { join } from "path";
 const root = join(import.meta.dir, "..");
 const src = join(root, "web");
 const out = join(src, "dist");
-export const WEB_FILES = ["index.html", "index.js", "index.css"];
+export const WEB_FILES = ["index.html", "index.js", "index.css", "icon.svg"];
 
 function newest(dir: string): number {
   let t = 0;

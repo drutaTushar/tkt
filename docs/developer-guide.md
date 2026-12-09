@@ -57,6 +57,7 @@ src/
 .claude/skills/tkt/       The Claude Code skill (SKILL.md, reference.md): this repository's own copy is the source
 web/
   index.html, app.tsx, style.css   The web UI (React 19, plain CSS)
+  icon.svg                tkt's icon: the page's favicon, and for other projects (minirex, portfolio)
   dist/                   Build output, not committed
 scripts/build-web.ts      Builds web/ into web/dist/
 test/
@@ -152,7 +153,7 @@ Report templates are `.tickets/templates/<name>.sql` (sections introduced by `--
 - **Events:** each SSE client polls the feed every 250 ms without scanning; one shared timer runs a ledger scan every second while any client is connected, so changes from other processes and worktrees appear within about a second. Heartbeat every 5 s (Bun closes idle connections after 10 s).
 - **Themes** (`web/style.css`): every colour is a variable defined once as `light-dark(light, dark)`, and `color-scheme` chooses: `light dark` by default (the system's setting), fixed by `data-theme` on `<html>`, which the server sets for `--theme`/`TKT_THEME` `light` or `dark`. The CSP hashes only the inline script, so this needs no CSP change. Bun's CSS build compiles `light-dark()` for older browsers. Add new colours as variables; take dark values from minirex's palette.
 - **The UI** (`web/app.tsx`) is one React file with hash routing and relative URLs. Ticket text is only ever rendered as text. List refreshes are coalesced (never more than one in flight, cannot be starved by a stream of events), and only the newest response is applied.
-- **Build:** `scripts/build-web.ts` runs `Bun.build` on `web/index.html` into `web/dist/index.{html,js,css}`; `src/web-assets.ts` imports them `with { type: "file" }`, which embeds them in the compiled binary. `bunfig.toml` preloads the build script for `bun test`, so it rebuilds `web/dist` when a source is newer. Do not use Bun's HTML-import routes or pass the HTML to `--compile`: both produce absolute asset URLs that break behind a path prefix (spec §6.5).
+- **Build:** `scripts/build-web.ts` runs `Bun.build` on `web/index.html` into `web/dist/index.{html,js,css}` plus `icon.svg`; `src/web-assets.ts` imports them `with { type: "file" }`, which embeds them in the compiled binary. `bunfig.toml` preloads the build script for `bun test`, so it rebuilds `web/dist` when a source is newer. Do not use Bun's HTML-import routes or pass the HTML to `--compile`: both produce absolute asset URLs that break behind a path prefix (spec §6.5).
 
 ## 9. The Claude Code skill (`.claude/skills/tkt/`, `skill.ts`)
 

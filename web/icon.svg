@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>tkt</title>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="3"/>
+  <path d="M15 16 H49 A4 4 0 0 1 53 20 V26.5 A5.5 5.5 0 0 0 53 37.5 V44 A4 4 0 0 1 49 48 H15 A4 4 0 0 1 11 44 V37.5 A5.5 5.5 0 0 0 11 26.5 V20 A4 4 0 0 1 15 16 Z" fill="none" stroke="#58a6ff" stroke-width="5" stroke-linejoin="round"/>
+  <!-- the ledger: a ticket's events, coloured like open, in progress and merged -->
+  <path d="M22 32 H42" stroke="#8b949e" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="22" cy="32" r="4.25" fill="#3fb950"/>
+  <circle cx="32" cy="32" r="4.25" fill="#e3b341"/>
+  <circle cx="42" cy="32" r="4.25" fill="#bc8cff"/>
+</svg>

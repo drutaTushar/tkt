@@ -1,3 +1,5 @@
+<img src="web/icon.svg" alt="tkt" width="64" height="64">
+
 # tkt
 
 A ticket system that lives in your git repository. Every action on a ticket (filing it, changing a field, commenting, claiming it) is a small immutable text file committed next to the code it describes, so tickets branch, merge and travel with the code, and their history is readable in `git log`. On one machine, every command sees the live state across all worktrees and unmerged branches, so several people and AI agents can work at once without losing each other's changes.
