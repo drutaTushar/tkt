@@ -188,7 +188,7 @@ Ticket files never conflict in git: each change is a new file, so merges, rebase
 ```
 
 Open the printed URL. You get:
-- a **board** with a column per status (drag a card to change its status) and a sortable **list**, both with filters;
+- a **board** with a column per status (drag a card to change its status) and a sortable **list**, both filtered by text, status (or *not done*), priority, severity, assignee, component, label, type, and conflicted or not-merged tickets;
 - a **ticket page** where you can edit fields, labels, dependencies and the description, resolve conflicts ("Use this value"), read the full history and comment;
 - a **New ticket** form;
 - a **Live / Branch** switch (§6), and live updates as anyone changes tickets.

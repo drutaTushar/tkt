@@ -211,14 +211,25 @@ function App() {
 
 // ── Board and list ──────────────────────────────────────────────────────────
 
-interface Filters { q: string; assignee: string; component: string; label: string; type: string; flags: string }
-const NO_FILTERS: Filters = { q: "", assignee: "", component: "", label: "", type: "", flags: "" };
+interface Filters {
+  q: string; status: string; priority: string; severity: string; assignee: string; component: string; label: string; type: string; flags: string;
+}
+const NO_FILTERS: Filters = { q: "", status: "", priority: "", severity: "", assignee: "", component: "", label: "", type: "", flags: "" };
+const NONE = "\0"; // the extra choice of a filter: "unassigned", "not done"
 
-function applyFilters(items: Item[], f: Filters): Item[] {
+/** Does a status pass the status filter? NONE means "not done": any status outside workflow.done. */
+function statusMatches(f: Filters, status: string, meta: Meta): boolean {
+  return !f.status || (f.status === NONE ? !meta.config.workflow.done.includes(status) : status === f.status);
+}
+
+function applyFilters(items: Item[], f: Filters, meta: Meta): Item[] {
   const q = f.q.trim().toLowerCase();
   return items.filter((i) =>
     (!q || i.id.toLowerCase().includes(q) || (i.fields.title ?? "").toLowerCase().includes(q)) &&
-    (!f.assignee || (f.assignee === "\0" ? !i.fields.assignee : i.fields.assignee === f.assignee)) &&
+    statusMatches(f, i.fields.status ?? "", meta) &&
+    (!f.priority || i.fields.priority === f.priority) &&
+    (!f.severity || i.fields.severity === f.severity) &&
+    (!f.assignee || (f.assignee === NONE ? !i.fields.assignee : i.fields.assignee === f.assignee)) &&
     (!f.component || i.fields.component === f.component) &&
     (!f.type || i.fields.type === f.type) &&
     (!f.label || (i.sets.labels ?? []).includes(f.label)) &&
@@ -229,17 +240,24 @@ function applyFilters(items: Item[], f: Filters): Item[] {
 function FilterBar({ meta, items, f, set }: { meta: Meta; items: Item[]; f: Filters; set: (f: Filters) => void }) {
   const c = meta.config;
   const assignees = [...new Set([...c.team, ...items.map((i) => i.fields.assignee ?? "").filter(Boolean)])].sort();
-  const sel = (key: keyof Filters, label: string, values: string[], extra?: ReactNode) => (
+  // The config's values in its order, then any value a ticket has that the config no longer lists.
+  const valuesOf = (list: string[], field: string) =>
+    [...list, ...[...new Set(items.map((i) => i.fields[field] ?? ""))].filter((v) => v && !list.includes(v)).sort()];
+  // Every choice names its filter, so a set filter still says what it is ("Priority: P1").
+  const sel = (key: keyof Filters, label: string, values: string[], extra?: string) => (
     <select aria-label={label} value={f[key]} onChange={(e) => set({ ...f, [key]: e.target.value })}>
       <option value="">{label}: any</option>
-      {extra}
-      {values.map((v) => <option key={v} value={v}>{v}</option>)}
+      {extra ? <option value={NONE}>{label}: {extra}</option> : null}
+      {values.map((v) => <option key={v} value={v}>{label}: {v}</option>)}
     </select>
   );
   return (
     <div className="filters">
       <input type="search" placeholder="Search id or title" value={f.q} onChange={(e) => set({ ...f, q: e.target.value })} />
-      {sel("assignee", "Assignee", assignees, <option value={"\0"}>unassigned</option>)}
+      {sel("status", "Status", valuesOf(c.statuses, "status"), "not done")}
+      {sel("priority", "Priority", valuesOf(c.priorities, "priority"))}
+      {sel("severity", "Severity", valuesOf(c.severities, "severity"))}
+      {sel("assignee", "Assignee", assignees, "unassigned")}
       {sel("component", "Component", c.components)}
       {sel("label", "Label", c.labels)}
       {sel("type", "Type", c.types)}
@@ -265,24 +283,31 @@ function Badges({ item }: { item: Item }) {
 function Overview({ meta, items, mode, scope, onSaved, setNotice }: {
   meta: Meta; items: Item[]; mode: "board" | "list"; scope: Scope; onSaved: () => void; setNotice: (s: string | null) => void;
 }) {
-  const [f, setF] = useStored<Filters>("filters", NO_FILTERS);
-  const shown = useMemo(() => applyFilters(items, f), [items, f]);
+  const [stored, setF] = useStored<Filters>("filters", NO_FILTERS);
+  const f = { ...NO_FILTERS, ...stored }; // settings saved by an older page lack the newer filters
+  const shown = useMemo(() => applyFilters(items, f, meta), [items, JSON.stringify(f), meta]);
   return (
     <>
       <FilterBar meta={meta} items={items} f={f} set={setF} />
       {scope === "branch" ? <p className="hint">Showing only what is in this checkout ({meta.branch}). Switch to Live to include other worktrees and unmerged branches.</p> : null}
-      {mode === "board" ? <Board meta={meta} items={shown} onSaved={onSaved} setNotice={setNotice} /> : <ListTable meta={meta} items={shown} />}
+      {mode === "board"
+        ? <Board meta={meta} items={shown} column={(s) => statusMatches(f, s, meta)} onSaved={onSaved} setNotice={setNotice} />
+        : <ListTable meta={meta} items={shown} />}
     </>
   );
 }
 
-function Board({ meta, items, onSaved, setNotice }: { meta: Meta; items: Item[]; onSaved: () => void; setNotice: (s: string | null) => void }) {
+function Board({ meta, items, column, onSaved, setNotice }: {
+  meta: Meta; items: Item[]; column: (status: string) => boolean; onSaved: () => void; setNotice: (s: string | null) => void;
+}) {
   const c = meta.config;
   const [collapsed, setCollapsed] = useStored<Record<string, boolean>>("collapsed", Object.fromEntries(c.workflow.done.map((s) => [s, true])));
   const [moving, setMoving] = useState<Record<string, string>>({}); // id → status shown while saving
   const [over, setOver] = useState<string | null>(null);
   const rank = (list: string[], v?: string) => { const k = list.indexOf(v ?? ""); return k < 0 ? 999 : k; };
-  const statuses = [...c.statuses, ...[...new Set(items.map((i) => i.fields.status ?? ""))].filter((s) => s && !c.statuses.includes(s))];
+  // One column per status the status filter lets through.
+  const statuses = [...c.statuses, ...[...new Set(items.map((i) => i.fields.status ?? ""))].filter((s) => s && !c.statuses.includes(s))]
+    .filter(column);
 
   const drop = async (status: string, id: string) => {
     setOver(null);

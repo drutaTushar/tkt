@@ -199,7 +199,7 @@ All routing is in the URL hash (`#/…`), so the server never needs to know the 
   - One column per configured status, in config order. Done columns can be collapsed.
   - Each card shows id, title, priority, severity, assignee and labels.
   - Badges: ⚠ *conflicted*, and ⎇ *unmerged* with branch names (the card's state comes from a branch not merged into this checkout).
-  - Filter bar: text (id or title), assignee (or unassigned), component, label, type, and "conflicted only" / "not merged here only".
+  - Filter bar: text (id or title), status (or "not done": any status outside `workflow.done`), priority, severity, assignee (or unassigned), component, label, type, and "conflicted only" / "not merged here only". On the board, a status filter also hides the columns it excludes.
   - Cards are ordered by priority, then severity, then age. Statuses found on tickets but missing from the config get their own column.
   - Dragging a card to another column changes its status, conditional on the rev the card showed. On a conflict, the card snaps back and a notice says who changed what.
 - **List `#/list`:** a sortable table with the same filters, columns from the config.
