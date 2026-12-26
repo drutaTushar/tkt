@@ -142,3 +142,16 @@ a.id { color: var(--accent); }
 .n { display: inline-block; min-width: 3ch; margin-right: 6px; text-align: right; font-variant-numeric: tabular-nums; }
 .n.zero { color: var(--muted); }
 .bar { display: inline-block; height: 8px; border-radius: 2px; background: var(--accent); opacity: .6; vertical-align: middle; }
+
+.goto { position: relative; }
+.goto input { width: 18em; }
+.goto-list {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 3; width: min(600px, 92vw); max-height: 60vh; overflow-y: auto;
+  margin: 0; padding: 4px; list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / .2);
+}
+.goto-list li { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+.goto-list li.on { background: var(--bg); box-shadow: inset 2px 0 var(--accent); }
+.goto-list li .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goto-list li.done .t { color: var(--muted); }
+.goto-list li.empty, .goto-list li.hint { cursor: default; }

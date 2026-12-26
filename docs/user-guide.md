@@ -192,6 +192,7 @@ Open the printed URL. You get:
 - **reports** (§10): activity by day or by week, a summary, and the rest of `tkt report --list`, with their options above them. Ticket ids and titles link to the ticket, counts have bars so busy days stand out, the page updates live, and **Copy Markdown** copies the text `tkt report` prints;
 - a **ticket page** where you can edit fields, labels, dependencies and the description, resolve conflicts ("Use this value"), read the full history and comment;
 - a **New ticket** form;
+- a **Go to ticket** box in the top bar, on every page: type words of a title or part of an id, then pick a ticket with the arrow keys and Enter, or click it. `/` puts the cursor there;
 - a **Live / Branch** switch (§6), and live updates as anyone changes tickets.
 
 Every edit is conditional on the rev the page showed. If someone changed the ticket meanwhile, nothing is saved, and the page says who changed what and reloads.

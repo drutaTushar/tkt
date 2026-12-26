@@ -213,6 +213,7 @@ function App() {
           <button className={scope === "live" ? "on" : ""} onClick={() => setScope("live")} title="Every worktree and unmerged branch on this machine">Live</button>
           <button className={scope === "branch" ? "on" : ""} onClick={() => setScope("branch")} title="Only what is in this checkout">Branch: {meta.branch || "?"}</button>
         </div>
+        <GoTo meta={meta} items={items} />
         <span className="spacer" />
         {meta.uncommitted ? <span className="pill warn" title={`In ${meta.worktree}: commit them with git add .tickets`}>{meta.uncommitted} uncommitted ticket change(s)</span> : null}
         <span className={`conn ${conn}`} title="Live updates">{conn === "live" ? "● live" : conn === "connecting" ? "○ connecting" : "○ reconnecting"}</span>
@@ -222,6 +223,76 @@ function App() {
       {notice ? <div className="notice" role="status">{notice} <button onClick={() => setNotice(null)}>Dismiss</button></div> : null}
       <main>{body}</main>
     </>
+  );
+}
+
+// ── Go to a ticket ──────────────────────────────────────────────────────────
+
+const GOTO_SHOWN = 50;
+
+/**
+ * The top bar's search, on every page: matching tickets (not done first, then the most
+ * recently changed) drop down under it; Enter or a click opens one. "/" focuses it.
+ */
+function GoTo({ meta, items }: { meta: Meta; items: Item[] }) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(0);
+  const box = useRef<HTMLInputElement>(null);
+  const done = meta.config.workflow.done;
+  const hits = useMemo(() => !q.trim() ? [] : items.filter((i) => matches(i, q)).sort((a, b) =>
+    Number(done.includes(a.fields.status ?? "")) - Number(done.includes(b.fields.status ?? "")) ||
+    b.updated_at.localeCompare(a.updated_at)), [items, q, done]);
+  const shown = hits.slice(0, GOTO_SHOWN);
+  const cur = Math.min(at, shown.length - 1);
+  const listed = open && q.trim() !== "";
+
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((e.target as Element).closest?.("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault();
+      box.current?.focus();
+    };
+    addEventListener("keydown", on);
+    return () => removeEventListener("keydown", on);
+  }, []);
+  useEffect(() => { if (listed && shown[cur]) document.getElementById(`goto-${shown[cur].id}`)?.scrollIntoView({ block: "nearest" }); }, [listed, cur, shown]);
+
+  const go = (i: Item | undefined) => {
+    if (!i) return;
+    location.hash = `#/t/${encodeURIComponent(i.id)}`;
+    setQ("");
+    box.current?.blur();
+  };
+  return (
+    <div className="goto">
+      <input ref={box} type="search" placeholder="Go to ticket (/)" aria-label="Go to ticket" role="combobox"
+        aria-expanded={listed} aria-controls="goto-list" aria-activedescendant={listed && shown[cur] ? `goto-${shown[cur].id}` : undefined}
+        value={q} onChange={(e) => { setQ(e.target.value); setAt(0); setOpen(true); }}
+        onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") { e.preventDefault(); setAt(Math.min(cur + 1, shown.length - 1)); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); setAt(Math.max(cur - 1, 0)); }
+          else if (e.key === "Enter") { e.preventDefault(); go(shown[cur]); }
+          else if (e.key === "Escape") { e.preventDefault(); if (q) setQ(""); else box.current?.blur(); }
+        }} />
+      {listed ? (
+        <ul id="goto-list" role="listbox" className="goto-list" onMouseDown={(e) => e.preventDefault()}>
+          {shown.map((i, k) => (
+            <li key={i.id} id={`goto-${i.id}`} role="option" aria-selected={k === cur}
+              className={`${k === cur ? "on" : ""} ${done.includes(i.fields.status ?? "") ? "done" : ""}`}
+              onMouseEnter={() => setAt(k)} onClick={() => go(i)}>
+              <span className="id">{i.id}</span>
+              <span className="t">{i.fields.title || "(untitled)"}</span>
+              <span className="pill">{i.fields.status}</span>
+            </li>
+          ))}
+          {!shown.length ? <li className="empty">No ticket matches</li> : null}
+          {hits.length > shown.length ? <li className="hint">{hits.length - shown.length} more: add a word to narrow it down</li> : null}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
@@ -238,10 +309,15 @@ function statusMatches(f: Filters, status: string, meta: Meta): boolean {
   return !f.status || (f.status === NONE ? !meta.config.workflow.done.includes(status) : status === f.status);
 }
 
+/** Does a ticket match a search? Every word must appear in its id or title, in any order and case. */
+function matches(i: Item, q: string): boolean {
+  const text = `${i.id} ${i.fields.title ?? ""}`.toLowerCase();
+  return q.toLowerCase().split(/\s+/).every((w) => text.includes(w));
+}
+
 function applyFilters(items: Item[], f: Filters, meta: Meta): Item[] {
-  const q = f.q.trim().toLowerCase();
   return items.filter((i) =>
-    (!q || i.id.toLowerCase().includes(q) || (i.fields.title ?? "").toLowerCase().includes(q)) &&
+    matches(i, f.q) &&
     statusMatches(f, i.fields.status ?? "", meta) &&
     (!f.priority || i.fields.priority === f.priority) &&
     (!f.severity || i.fields.severity === f.severity) &&
@@ -269,7 +345,7 @@ function FilterBar({ meta, items, f, set }: { meta: Meta; items: Item[]; f: Filt
   );
   return (
     <div className="filters">
-      <input type="search" placeholder="Search id or title" value={f.q} onChange={(e) => set({ ...f, q: e.target.value })} />
+      <input type="search" placeholder="Filter by id or title" value={f.q} onChange={(e) => set({ ...f, q: e.target.value })} />
       {sel("status", "Status", valuesOf(c.statuses, "status"), "not done")}
       {sel("priority", "Priority", valuesOf(c.priorities, "priority"))}
       {sel("severity", "Severity", valuesOf(c.severities, "severity"))}
