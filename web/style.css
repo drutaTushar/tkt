@@ -128,3 +128,17 @@ li.event .when { color: var(--muted); font-size: 11px; }
 ul.changes { margin: 2px 0; padding-left: 18px; font-size: 12px; }
 li.event .text { margin-top: 4px; }
 .comment-box { margin-top: 12px; }
+
+.report { max-width: 1200px; margin: 0 auto; }
+.report h2 { font-size: 14px; margin: 20px 0 8px; }
+.report .filters { align-items: center; }
+label.param { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+label.param input[type=number] { width: 6em; }
+.table-wrap { overflow-x: auto; }
+table.report-table tbody tr { cursor: default; }
+table.report-table th { white-space: nowrap; font-weight: 600; }
+table.report-table td.num { white-space: nowrap; }
+a.id { color: var(--accent); }
+.n { display: inline-block; min-width: 3ch; margin-right: 6px; text-align: right; font-variant-numeric: tabular-nums; }
+.n.zero { color: var(--muted); }
+.bar { display: inline-block; height: 8px; border-radius: 2px; background: var(--accent); opacity: .6; vertical-align: middle; }

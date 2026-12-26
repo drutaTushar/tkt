@@ -41,7 +41,8 @@ tkt provides primitives (file, update, comment, claim, conditional writes, a cha
 | SQL (read-only snapshot; tables `tickets`, `comments`, `events`) | `tkt schema` first, then `tkt query "SELECT id, title FROM tickets WHERE ..."` |
 | Text search | `grep -ril "word" .tickets/.view/`, or SQL on `tickets.description` and `comments.body` |
 | What changed since a cursor | `tkt changes --since <cursor>` (every run prints the next cursor); `--wait 30` blocks until something happens |
-| Reports | `tkt report --template summary` (also `weekly`; `component --component Auth`) |
+| What happened by day or week: opened, closed, moves, who | `tkt report --template activity --json` (`--by week --last 8`) |
+| Other reports | `tkt report --list`; `summary` (the default), `weekly --days 7`, `component --component Auth`. `--json` gives each table's rows in `sections` |
 
 `list` orders by priority, then severity, then age. Ids look like `20261208-1a2b3c4d` (tickets migrated from tkt v1 keep 4 hex digits). Don't guess ids: find them with `list` or `query`.
 

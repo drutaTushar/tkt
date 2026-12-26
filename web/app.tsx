@@ -1,8 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
-// The tkt web interface (docs/tkt-v2-spec.md §6.3): board, list, ticket and
-// new-ticket pages over the HTTP API. Routing is in the URL hash and every
+// The tkt web interface (docs/tkt-v2-spec.md §6.3): board, list, reports,
+// ticket and new-ticket pages over the HTTP API. Routing is in the URL hash and every
 // request path is relative, so the page works under any proxy prefix.
 // Ticket text is only ever inserted as text (React escapes it); links in it
 // are made clickable, markdown is not rendered.
@@ -33,6 +33,13 @@ interface Ticket {
   warnings: string[]; timeline: Entry[];
 }
 interface Change { rev: number; actor: string | null; op: string | null; summary: string }
+interface Param { name: string; default: string; choices: string[] }
+interface ReportInfo { template: string; source: string; title: string; params: Param[] }
+type Row = Record<string, unknown>;
+interface Report extends ReportInfo {
+  params: (Param & { value: string })[]; sections: Record<string, Row[]>;
+  layout: ({ text: string } | { section: string })[]; markdown: string;
+}
 type Scope = "live" | "branch";
 
 // ── API ─────────────────────────────────────────────────────────────────────
@@ -141,6 +148,7 @@ function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [bumps, setBumps] = useState<Record<string, { n: number; actor: string | null }>>({});
   const [fatal, setFatal] = useState<string | null>(null);
+  const [tick, setTick] = useState(0); // counts change events: the reports page reloads on it
   const listSeq = useRef(0); // only the newest response is shown
 
   const loadMeta = useCallback(() => call<Meta>("GET", "api/meta").then(setMeta), []);
@@ -165,9 +173,14 @@ function App() {
       es.onmessage = (m) => {
         const d = JSON.parse(m.data) as { ticket: string; actor: string | null };
         setBumps((b) => ({ ...b, [d.ticket]: { n: (b[d.ticket]?.n ?? 0) + 1, actor: d.actor } }));
+        setTick((n) => n + 1);
         refresh();
       };
-      es.addEventListener("reset", () => { setBumps((b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, { ...v, n: v.n + 1 }]))); refresh(); });
+      es.addEventListener("reset", () => {
+        setBumps((b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, { ...v, n: v.n + 1 }])));
+        setTick((n) => n + 1);
+        refresh();
+      });
     }).catch((e) => setFatal(explain(e)));
     return () => { closed = true; es?.close(); };
   }, [loadList, refresh]);
@@ -179,6 +192,8 @@ function App() {
   let body: ReactNode;
   if (page === "t" && route[1]) {
     body = <TicketPage key={`${route[1]}:${scope}`} id={route[1]} scope={scope} meta={meta} bump={bumps[route[1]]} onSaved={refresh} />;
+  } else if (page === "reports") {
+    body = <Reports meta={meta} scope={scope} tick={tick} name={route[1] || "activity"} />;
   } else if (page === "new") {
     body = <NewTicket meta={meta} onCreated={(id) => { refresh(); location.hash = `#/t/${id}`; }} />;
   } else {
@@ -192,6 +207,7 @@ function App() {
         <nav>
           <a href="#/" className={page === "" ? "on" : ""}>Board</a>
           <a href="#/list" className={page === "list" ? "on" : ""}>List</a>
+          <a href="#/reports" className={page === "reports" ? "on" : ""}>Reports</a>
         </nav>
         <div className="scope" role="group" aria-label="View">
           <button className={scope === "live" ? "on" : ""} onClick={() => setScope("live")} title="Every worktree and unmerged branch on this machine">Live</button>
@@ -409,6 +425,142 @@ function ListTable({ meta, items }: { meta: Meta; items: Item[] }) {
         {rows.length === 0 ? <tr><td colSpan={COLUMNS.length + 1} className="empty">No tickets match.</td></tr> : null}
       </tbody>
     </table>
+  );
+}
+
+// ── Reports ─────────────────────────────────────────────────────────────────
+
+/** Config lists for parameters named like a ticket field: a choice instead of free text. */
+const PARAM_VALUES: Record<string, keyof Meta["config"]> = {
+  component: "components", severity: "severities", priority: "priorities", type: "types", status: "statuses",
+  environment: "environments", label: "labels", assignee: "team", reporter: "team", actor: "team",
+};
+const TICKET_ID = /^\d{8}-[0-9a-f]{8}$/;
+
+/**
+ * A report (src/report.ts): the same rows `tkt report --json` gives, laid
+ * out by its Markdown file. Parameters are remembered per report; the page
+ * reloads when tickets change.
+ */
+function Reports({ meta, scope, tick, name }: { meta: Meta; scope: Scope; tick: number; name: string }) {
+  const [list, setList] = useState<ReportInfo[] | null>(null);
+  const [stored, setStored] = useStored<Record<string, Record<string, string>>>("reports", {});
+  const [r, setR] = useState<Report | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const info = list?.find((x) => x.template === name);
+  const values = stored[name] ?? {};
+  const missing = info?.params.filter((p) => !p.default && !values[p.name]?.trim()) ?? [];
+  const query = new URLSearchParams({ ...values, scope }).toString();
+
+  useEffect(() => { call<ReportInfo[]>("GET", "api/reports").then(setList).catch((e) => setError(explain(e))); }, []);
+
+  const seq = useRef(0);
+  const load = useCallback(async () => {
+    if (!info || missing.length) return;
+    const n = ++seq.current;
+    try {
+      const x = await call<Report>("GET", `api/reports/${encodeURIComponent(name)}?${query}`);
+      if (n === seq.current) { setR(x); setError(null); }
+    } catch (e) {
+      if (n === seq.current) { setR(null); setError(explain(e)); }
+    }
+  }, [name, query, info, missing.length]);
+  const reload = useCoalesced(load, 300);
+  useEffect(() => { setCopied(null); load(); }, [load]);
+  useEffect(() => { if (tick) reload(); }, [tick, reload]);
+
+  const set = (param: string, v: string) => setStored({ ...stored, [name]: { ...values, [param]: v } });
+  const copy = async () => {
+    if (!r) return;
+    try { await navigator.clipboard.writeText(r.markdown); setCopied("Copied as Markdown."); }
+    catch { setCopied("The browser did not allow copying; use tkt report on the command line."); }
+  };
+
+  const control = (p: Param) => {
+    const v = values[p.name] ?? "";
+    const known = PARAM_VALUES[p.name] ? (meta.config[PARAM_VALUES[p.name]!] as string[]) : [];
+    const choices = p.choices.length ? p.choices : known;
+    if (choices.length) {
+      return (
+        <select key={p.name} aria-label={p.name} value={v || p.default} onChange={(e) => set(p.name, e.target.value)}>
+          {p.default ? null : <option value="">{p.name}: choose…</option>}
+          {choices.map((c) => <option key={c} value={c}>{p.name}: {c}</option>)}
+        </select>
+      );
+    }
+    const numeric = /^\d+$/.test(p.default);
+    return (
+      <label key={p.name} className="param">{p.name}
+        <input className="small" type={numeric ? "number" : "text"} min={numeric ? 1 : undefined} value={v} placeholder={p.default}
+          onChange={(e) => set(p.name, e.target.value)} />
+      </label>
+    );
+  };
+
+  const shown = r && r.template === name ? r : null;
+  return (
+    <div className="report">
+      <div className="filters">
+        <select aria-label="Report" value={name} onChange={(e) => { location.hash = `#/reports/${encodeURIComponent(e.target.value)}`; }}>
+          {(list ?? []).map((x) => <option key={x.template} value={x.template}>Report: {x.template}{x.source === "project" ? " (this project)" : ""}</option>)}
+          {list && !info ? <option value={name}>Report: {name}</option> : null}
+        </select>
+        {info?.params.map(control)}
+        {Object.keys(values).length ? <button onClick={() => setStored({ ...stored, [name]: {} })}>Defaults</button> : null}
+        <span className="spacer" />
+        {shown ? <button onClick={copy} title="The same text as tkt report prints">Copy Markdown</button> : null}
+      </div>
+      {copied ? <p className="hint">{copied}</p> : null}
+      {list && !info ? <p className="error">No report named "{name}".</p> : null}
+      {missing.length ? <p className="hint">Choose {missing.map((p) => p.name).join(", ")} to run this report.</p> : null}
+      {error && !missing.length ? <p className="error">{error}</p> : null}
+      {scope === "branch" ? <p className="hint">Counting only what is in this checkout ({meta.branch}).</p> : null}
+      {shown && !missing.length ? shown.layout.map((b, i) => "section" in b
+        ? <ReportTable key={i} rows={shown.sections[b.section] ?? []} />
+        : <ReportText key={i} text={b.text} />) : null}
+      {shown && !missing.length ? <p className="hint">Agents get the same rows with: tkt report --template {name}{shown.params.map((p) => ` --${p.name} ${p.value}`).join("")} --json</p> : null}
+    </div>
+  );
+}
+
+/** The Markdown file's text between tables: headings and paragraphs only; nothing else is interpreted. */
+function ReportText({ text }: { text: string }) {
+  return <>{text.split(/\n\s*\n/).map((para, i) => {
+    const p = para.trim();
+    const h = /^(#{1,3})\s+(.*)$/s.exec(p);
+    if (h) return h[1]!.length === 1 ? <h1 key={i}>{h[2]}</h1> : <h2 key={i}>{h[2]}</h2>;
+    const em = /^_(.*)_$/s.exec(p);
+    return em ? <p key={i} className="hint">{em[1]}</p> : <p key={i}><Text text={p} /></p>;
+  })}</>;
+}
+
+/** A section's rows. Ticket ids (and the title next to one) link to the ticket; a column of counts gets bars, so the busy rows stand out. */
+function ReportTable({ rows }: { rows: Row[] }) {
+  if (!rows.length) return <p className="empty">None</p>;
+  const cols = Object.keys(rows[0]!);
+  const max: Record<string, number> = {};
+  if (rows.length > 1) {
+    for (const c of cols) {
+      if (rows.every((x) => typeof x[c] === "number")) max[c] = Math.max(...rows.map((x) => x[c] as number));
+    }
+  }
+  const cell = (row: Row, c: string, v: unknown) => {
+    const link = (id: string, text: string, cls?: string) => <a className={cls} href={`#/t/${encodeURIComponent(id)}`}>{text}</a>;
+    if (typeof v === "string" && TICKET_ID.test(v)) return link(v, v, "id");
+    if (c === "title" && typeof v === "string" && typeof row.id === "string" && TICKET_ID.test(row.id)) return link(row.id, v || "(untitled)");
+    if (typeof v === "number" && c in max) {
+      return <><span className={v ? "n" : "n zero"}>{v}</span>{max[c] ? <span className="bar" style={{ width: `${Math.round((v / max[c]!) * 48)}px` }} /> : null}</>;
+    }
+    return v === null || v === undefined ? "" : String(v);
+  };
+  return (
+    <div className="table-wrap">
+      <table className="list report-table">
+        <thead><tr>{cols.map((c) => <th key={c} className={c in max ? "num" : ""}>{c.replace(/_/g, " ")}</th>)}</tr></thead>
+        <tbody>{rows.map((x, i) => <tr key={i}>{cols.map((c) => <td key={c} className={c in max ? "num" : ""}>{cell(x, c, x[c])}</td>)}</tr>)}</tbody>
+      </table>
+    </div>
   );
 }
 

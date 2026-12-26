@@ -20,7 +20,7 @@ cd your-project
 bash /path/to/tkt-installer/install.sh
 ```
 
-The installer copies `bin/tkt` into your project (and adds it to `.gitignore`), runs `tkt init` (§2), and copies the report templates into `.tickets/templates/`.
+The installer copies `bin/tkt` into your project (and adds it to `.gitignore`), and runs `tkt init` (§2). The report templates are built into tkt (§10).
 
 **From source:** `bun install && bun run build` produces `bin/tkt`.
 
@@ -31,7 +31,7 @@ The installer copies `bin/tkt` into your project (and adds it to `.gitignore`), 
 ```
 
 `init` is safe to run again. It:
-- creates `.tickets/config.yml` (if missing) and `.tickets/templates/`;
+- creates `.tickets/config.yml` (if missing) and `.tickets/templates/` (for your own reports, §10);
 - adds `.view/`, `.live/` and `*.tmp` to `.tickets/.gitignore`;
 - installs three git hooks (`post-checkout`, `post-merge`, `post-rewrite`) that run `tkt sync --quiet`, so the rendered view follows branch switches and pulls. It never overwrites hooks it did not write; if you already have hooks or use `core.hooksPath`, it prints the line to add yourself;
 - installs the Claude Code skill in `.claude/skills/tkt/` (§11). If you have changed your copy, `init` leaves it alone.
@@ -189,6 +189,7 @@ Ticket files never conflict in git: each change is a new file, so merges, rebase
 
 Open the printed URL. You get:
 - a **board** with a column per status (drag a card to change its status) and a sortable **list**, both filtered by text, status (or *not done*), priority, severity, assignee, component, label, type, and conflicted or not-merged tickets;
+- **reports** (§10): activity by day or by week, a summary, and the rest of `tkt report --list`, with their options above them. Ticket ids and titles link to the ticket, counts have bars so busy days stand out, the page updates live, and **Copy Markdown** copies the text `tkt report` prints;
 - a **ticket page** where you can edit fields, labels, dependencies and the description, resolve conflicts ("Use this value"), read the full history and comment;
 - a **New ticket** form;
 - a **Live / Branch** switch (§6), and live updates as anyone changes tickets.
@@ -215,38 +216,53 @@ See [`limitations.md`](limitations.md) §12 for what the web interface does not 
 
 `query` runs read-only SQL over a snapshot of the live view (or of this checkout with `--branch`), built fresh each time. Tables: `tickets`, `comments` and `events` (every change). Lists such as `labels` are comma-joined text.
 
-**Reports** are markdown generated from paired templates in `.tickets/templates/`:
+`query` also has `statuses`: the configured statuses in order, with `done = 1` for `workflow.done`.
+
+**Reports** answer the usual questions in one command, the same for people and agents: Markdown by default, the rows of every table with `--json`, and the Reports page of the web interface (§9) shows the same thing.
 
 ```bash
-./bin/tkt report --template summary
-./bin/tkt report --template weekly
+./bin/tkt report --list                                  # every report and its options
+./bin/tkt report --template activity                     # the last 14 days, one row per day
+./bin/tkt report --template activity --by week --last 8  # the last 8 weeks
+./bin/tkt report --template summary                      # by status and component; urgent and unassigned (the default)
+./bin/tkt report --template weekly --days 7              # opened, closed, still to do
 ./bin/tkt report --template component --component Auth
+./bin/tkt report --template activity --json              # {"sections": {"per_period": [rows], ...}, "markdown": ...}
 ```
 
-To write your own, add two files:
+`activity` is computed from the record of events, so "closed" means the status was set to a done status that day, by whom. Per day (or week) it counts tickets opened and closed, comments and tickets touched, lists where tickets moved (`in-progress 24, review 24, closed 10`) and who was active; then it lists the tickets closed and opened, and what each actor did. Days are in the local time of the machine running tkt. `--branch` counts only this checkout.
 
-`mytpl.sql`, with named result sets:
+**Your own reports.** A report is two files in `.tickets/templates/`. A file with the name of a built-in report replaces it for this project.
+
+`mytpl.sql`, with its parameters and named queries:
 ```sql
--- @section: open_bugs
-SELECT id, title, severity, assignee FROM tickets WHERE status = 'open' AND type = 'Bug' ORDER BY priority;
+-- @param: component
+-- @param: days = 30
 
--- @section: by_assignee
-SELECT assignee, COUNT(*) AS count FROM tickets WHERE status = 'open' GROUP BY assignee;
+-- @section: open_bugs
+SELECT id, title, severity, assignee FROM tickets
+WHERE type = 'Bug' AND component = '{{component}}' AND status NOT IN (SELECT name FROM statuses WHERE done)
+ORDER BY priority;
+
+-- @section: changed
+SELECT id, title, status, updated_at FROM tickets
+WHERE component = '{{component}}' AND date(updated_at, 'localtime') > date('now', 'localtime', '-' || '{{days}}' || ' days')
+ORDER BY updated_at DESC;
 ```
 
 `mytpl.md`, with placeholders:
 ```markdown
-# {{project.name}} — Bug Report
+# {{project.name}} — Bugs in {{component}}
 _{{date}}_
 
 ## Open bugs
 {{open_bugs}}
 
-## By assignee
-{{by_assignee}}
+## Changed in the last {{days}} days
+{{changed}}
 ```
 
-Then `./bin/tkt report --template mytpl`. Built-in variables: `{{date}}`, `{{project.name}}`, `{{project.repo}}`. Any `--flag value` you pass is available as `{{flag}}` in both files; in SQL, single quotes in values are escaped, so put placeholders inside `'...'`.
+Then `./bin/tkt report --template mytpl --component Auth`. A parameter without a default (`component`) must be given; `days = 30` is a default, and because it is a number the value must be a whole number; `by = day | week` lists the choices, the first being the default. Built-in variables: `{{date}}`, `{{project.name}}`, `{{project.repo}}`. Every `--flag value` you pass is available as `{{flag}}` in both files; declared parameters are checked and get their defaults, and the web page shows a control for each (a choice list for choices, and for parameters named after a field such as `component`, its configured values). In SQL, single quotes in values are escaped, so put placeholders inside `'...'`. A section placeholder on a line of its own becomes a table on the web page; the first `# ` line is the report's title.
 
 ## 11. Claude Code
 
@@ -308,7 +324,7 @@ It checks the config itself, every event file, and the current value of every ti
 ```
 .tickets/
   config.yml                committed
-  templates/                committed: report templates
+  templates/                committed: your own report templates (§10)
   4/                        a shard: one hex digit derived from the ticket id
     20261208-fb196e04/      one directory per ticket
       20261208T165301.120Z-alice-1f2e3d4c.md     one immutable file per change

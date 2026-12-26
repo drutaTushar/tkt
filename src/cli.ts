@@ -40,7 +40,9 @@ Commands:
   changes [--since <cursor>]    Change feed (--wait <seconds> --ticket <ID> --limit N)
   sync [--rebuild]              Refresh the live index now (normally automatic); --rebuild starts it over
   query <sql> [--branch]        Read-only SQL over a snapshot of the tickets (see: tkt schema)
-  report --template <name>      Markdown report from .tickets/templates (summary|weekly|component)
+  report [--template <name>]    A report as Markdown (--json: the rows): activity (--by day|week --last N),
+                                summary (default), weekly (--days N), component (--component X)
+  report --list                 Every report, built-in and .tickets/templates/, with its parameters
   config get <field>            Print config values
   config validate               Check the record and the live view against config.yml
   config dump                   Dump the config as JSON

@@ -225,22 +225,96 @@ describe("query, report, schema, validate", () => {
     expect(del.err).toContain("readonly");
   });
 
-  test("report: shipped templates run unchanged; flag values are escaped inside SQL strings", async () => {
+  test("report: the built-in templates run in a fresh project; --list names them with their parameters", async () => {
     const r = project();
-    const shipped = join(import.meta.dir, "..", "..", ".tickets", "templates");
-    for (const f of readdirSync(shipped)) writeFileSync(join(r, ".tickets", "templates", f), readFileSync(join(shipped, f)));
-    writeFileSync(join(r, ".tickets/templates/c.sql"), "-- @section: rows\nSELECT id FROM tickets WHERE component = '{{component}}';\n");
-    writeFileSync(join(r, ".tickets/templates/c.md"), "{{rows}}\n");
-    await newTicket(r, ["--component", "Auth"]);
-    for (const tpl of ["summary", "weekly"]) {
+    const id = await newTicket(r, ["--component", "Auth"]);
+    for (const tpl of ["summary", "weekly", "activity"]) {
       const x = await tkt(r, ["report", "--template", tpl]);
       expect(x.err).toBe("");
       expect(x.code).toBe(0);
     }
-    expect((await tkt(r, ["report", "--template", "component", "--component", "Auth"])).code).toBe(0);
+    expect((await tkt(r, ["report"])).out).toContain("# test — Ticket Summary");
+    expect((await tkt(r, ["report", "--template", "component", "--component", "auth"])).out).toContain(id); // any case
+    const need = await tkt(r, ["report", "--template", "component"]);
+    expect(need.code).toBe(1);
+    expect(need.err).toContain(`Report "component" needs --component <value>.`);
+    const list = await ok(r, ["report", "--list"]);
+    expect(list.map((x: any) => [x.template, x.source])).toEqual([["activity", "built-in"], ["summary", "built-in"], ["weekly", "built-in"], ["component", "built-in"]]);
+    expect(list[0]).toMatchObject({ title: "test — Activity by day", params: [{ name: "by", default: "day", choices: ["day", "week"] }, { name: "last", default: "14", choices: [] }] });
+    expect(list[3].params).toEqual([{ name: "component", default: "", choices: [] }]);
+    expect((await tkt(r, ["query", "SELECT name, position, done FROM statuses WHERE done = 1", "--json"])).json)
+      .toEqual([{ name: "closed", position: 4, done: 1 }, { name: "wontfix", position: 5, done: 1 }]);
+  });
+
+  test("report --json: every section's rows, the parameters used, the layout; activity counts by day and by week", async () => {
+    const r = project();
+    const a = await newTicket(r, ["--title", "First"], { actor: "carol" });
+    const b = await newTicket(r, ["--title", "Second"], { actor: "carol" });
+    await ok(r, ["claim", a], { actor: "carol" });
+    await ok(r, ["update", a, "--status", "closed"], { actor: "bob" });
+    await ok(r, ["comment", b, "looks fine"], { actor: "alice" });
+
+    const x = await ok(r, ["report", "--template", "activity"]);
+    expect(x).toMatchObject({ template: "activity", source: "built-in", title: "test — Activity by day", scope: "live" });
+    expect(x.params.map((p: any) => [p.name, p.value])).toEqual([["by", "day"], ["last", "14"]]);
+    const d = new Date();
+    const p2 = (n: number) => String(n).padStart(2, "0");
+    const today = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${"SunMonTueWedThuFriSat".slice(3 * d.getDay(), 3 * d.getDay() + 3)}`;
+    expect(x.sections.per_period).toHaveLength(14);
+    expect(x.sections.per_period[0]).toMatchObject({ day: today, opened: 2, closed: 1, comments: 1, tickets: 2, moved_to: "in-progress 1, closed 1" });
+    expect(x.sections.per_period[0].actors.split(", ").sort()).toEqual(["alice", "bob", "carol"]);
+    expect(x.sections.per_period[1]).toMatchObject({ opened: 0, closed: 0, tickets: 0, actors: "" });
+    expect(x.sections.closed).toMatchObject([{ id: a, title: "First", closed_as: "closed", status_now: "closed", closed_by: "bob" }]);
+    expect(x.sections.opened.map((o: any) => o.id).sort()).toEqual([a, b].sort());
+    expect(x.sections.by_actor.find((o: any) => o.actor === "carol")).toMatchObject({ opened: 2, claims: 1, closed: 0 });
+    expect(x.layout.map((l: any) => l.section ?? l.text.split("\n")[0])).toEqual(["# test — Activity by day", "per_period", "## Closed", "closed", "## Opened", "opened", "## Who did what", "by_actor"]);
+    expect(x.markdown).toBe((await tkt(r, ["report", "--template", "activity"])).out.replace(/\n$/, ""));
+
+    const w = await ok(r, ["report", "--template", "activity", "--by", "WEEK", "--last", "2"]);
+    expect(w.params[0].value).toBe("week");
+    expect(w.sections.per_period).toHaveLength(2);
+    expect(Object.keys(w.sections.per_period[0])[0]).toBe("week");
+    expect(w.sections.per_period[0]).toMatchObject({ opened: 2, closed: 1 });
+
+    for (const [flags, msg] of [[["--by", "month"], `--by expects day or week, got "month"`], [["--last", "x"], `--last expects a whole number, got "x"`]] as const) {
+      const bad = await tkt(r, ["report", "--template", "activity", ...flags, "--json"]);
+      expect(bad.code).toBe(1);
+      expect(bad.errJson.error).toBe(msg);
+    }
+    // Weekly: closed means the status was set to a done status, not merely updated since.
+    expect((await ok(r, ["report", "--template", "weekly"])).sections.closed).toMatchObject([{ id: a, closed_by: "bob" }]);
+  });
+
+  test("report: a project template adds or replaces one; an untouched copy of an old shipped one does not; values are escaped in SQL", async () => {
+    const r = project();
+    const dir = join(r, ".tickets", "templates");
+    writeFileSync(join(dir, "c.sql"), "-- @section: rows\nSELECT id FROM tickets WHERE component = '{{component}}';\n");
+    writeFileSync(join(dir, "c.md"), "{{rows}}\n");
+    await newTicket(r, ["--component", "Auth"]);
     const q = await tkt(r, ["report", "--template", "c", "--component", "O'Brien"]);
     expect(q.code).toBe(0);
     expect(q.out).toContain("_None_");
+
+    // An earlier installer's copy of weekly (compared by content) is not a customization.
+    for (const ext of ["sql", "md"]) writeFileSync(join(dir, `weekly.${ext}`), readFileSync(join(import.meta.dir, "fixtures", `weekly-v1.${ext}`)));
+    expect((await ok(r, ["report", "--template", "weekly"])).source).toBe("built-in");
+    writeFileSync(join(dir, "weekly.md"), "# Mine\n\n{{closed}}\n");
+    const mine = await ok(r, ["report", "--template", "weekly"]);
+    expect(mine).toMatchObject({ source: "project", title: "Mine" });
+    expect((await ok(r, ["report", "--list"])).map((x: any) => `${x.template}:${x.source}`))
+      .toEqual(["activity:built-in", "summary:built-in", "weekly:project", "component:built-in", "c:project"]);
+
+    writeFileSync(join(dir, "half.sql"), "-- @section: x\nSELECT 1;\n");
+    const half = await tkt(r, ["report", "--template", "half"]);
+    expect(half.code).toBe(1);
+    expect(half.err).toContain(".tickets/templates/half.sql has no half.md");
+    const none = await tkt(r, ["report", "--template", "nope"]);
+    expect(none.code).toBe(1);
+    expect(none.err).toContain(`Template "nope" not found. Available: activity, summary, weekly, component, c, half`);
+    const listed = await tkt(r, ["report", "--list"]);
+    expect(listed.code).toBe(0);
+    expect(listed.err).toContain("half.sql has no half.md");
+    expect(listed.out).not.toContain("half");
   });
 
   test("schema lists the snapshot tables and the configured values", async () => {

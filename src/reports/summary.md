@@ -6,7 +6,7 @@ _Generated {{date}}_
 
 {{by_status}}
 
-## Critical / Blocker (open)
+## Critical / Blocker (not done)
 
 {{critical}}
 
@@ -14,6 +14,6 @@ _Generated {{date}}_
 
 {{by_component}}
 
-## Unassigned (open)
+## Unassigned (not done)
 
 {{unassigned}}

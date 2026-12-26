@@ -41,6 +41,9 @@ Workflow: claimable ${v(wf.claimable)} → claim sets ${wf.claimed}; release set
 
 - \`events\` holds every change, oldest first per ticket: sets/adds/removes are JSON.
 - Comments are events too; \`comments\` lists the ones with a body.
+- \`statuses\` is the config's list in order; done = 1 for workflow.done.
+- \`at\` is UTC: \`date(at, 'localtime')\` gives the local day, \`json_extract(sets, '$.status')\`
+  the status an event set.
 - For programs, prefer \`--json\` on list/show/log/changes: those shapes are
   contract ${CONTRACT}, documented in docs/factory-contract.md §5.3.
 

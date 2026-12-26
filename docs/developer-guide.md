@@ -21,7 +21,7 @@ How tkt v2 is built, and how to change it. Read the [user guide](user-guide.md) 
   cli.ts ── commands/*.ts ─┐
   serve.ts (HTTP + SSE) ───┼──▶ tickets.ts ──▶ ledger/ledger.ts ──▶ files under .tickets/
   view.ts (rendered view) ─┘   (ticket model,   (generic event       + live store in
-  snapshot.ts (query/report)    config, JSON)    ledger: fold,        <git-common-dir>/tkt/
+  snapshot.ts, report.ts        config, JSON)    ledger: fold,        <git-common-dir>/tkt/
                                                  lock, feed, git)
 ```
 
@@ -42,6 +42,8 @@ src/
   render.ts               Human-readable output (tables, ticket, log, feed, .view files)
   view.ts                 The rendered view in .tickets/.view/, in every worktree
   snapshot.ts             In-memory SQLite snapshot for query and report
+  report.ts               Report templates (built-in and the project's): parameters, sections, run → JSON + Markdown
+  reports/                The built-in report templates (<name>.sql + <name>.md), embedded in the binary
   serve.ts                tkt serve: HTTP API, server-sent events, security checks
   web-assets.ts           Embeds web/dist/* in the binary
   skill.ts                Embeds the Claude Code skill; install (init), update and retire v1 commands (migrate)
@@ -139,15 +141,15 @@ After every change the process notices (`onChange`), `renderTickets()` rewrites 
 
 The git hooks installed by `tkt init` run `tkt sync --quiet`, which scans and re-renders this worktree. They call the tkt that installed them (falling back to `tkt` on `PATH`) and always exit 0, because a failing `post-checkout` would fail git. `init` never edits hooks it did not write, nor `core.hooksPath`.
 
-## 7. Query and reports (`snapshot.ts`, `commands/report.ts`)
+## 7. Query and reports (`snapshot.ts`, `report.ts`)
 
-`query` and `report` build an in-memory SQLite database from `Tickets.history()` on every run (tables `tickets`, `comments`, `events`; DDL in `SNAPSHOT_DDL`), opened `query_only`. Lists become comma-joined text. `tkt schema` prints the DDL and the config's valid values for agents.
+`query` and `report` build an in-memory SQLite database from `Tickets.history()` on every run (tables `tickets`, `comments`, `events`, and `statuses` from the config; DDL in `SNAPSHOT_DDL`), opened `query_only`. Lists become comma-joined text. `tkt schema` prints the DDL and the config's valid values for agents.
 
-Report templates are `.tickets/templates/<name>.sql` (sections introduced by `-- @section: name`) and `<name>.md` (placeholders `{{name}}`). Every `--flag value` passed to `report` becomes `{{flag}}` in both files; in SQL, values are quote-escaped.
+A report template is `<name>.sql` (`-- @param:` lines, then queries introduced by `-- @section: name`) and `<name>.md` (placeholders `{{name}}`). The built-in ones are `src/reports/`, imported `with { type: "text" }` by `report.ts`; a project's `.tickets/templates/<name>.*` adds one or replaces the built-in of that name, unless both files are byte-identical to a template an earlier installer copied into projects (`SHIPPED_BEFORE`, sha256), which counts as untouched. `run()` checks parameters, fills `{{var}}` (quote-escaped in SQL), runs each section and returns one `Report`: `sections` (rows), `params` (values used), `layout` (the Markdown file as text blocks and section blocks) and `markdown`. `tkt report` prints the Markdown, or the whole `Report` with `--json`; `GET api/reports/<name>` returns the same object, and the web page draws `layout` with real tables. Write templates so that every section works with the defaults, and keep SQL placeholders inside `'...'`.
 
 ## 8. The server and the web UI (`serve.ts`, `web/`)
 
-- **Routing** ignores any proxy prefix: the last `/api/meta|events|tickets…` in the path is an API route; otherwise the last path segment names an embedded asset, and a path ending in `/` is the page.
+- **Routing** ignores any proxy prefix: the last `/api/meta|events|tickets|reports…` in the path is an API route; otherwise the last path segment names an embedded asset, and a path ending in `/` is the page.
 - **Security** (spec §6.2): bound to 127.0.0.1; `Host` allowlist (DNS rebinding); `Origin` check on writes; writes must be `application/json` (415 otherwise), which forces a CORS preflight that is never answered; 1 MiB body limit; strict CSP whose `script-src` includes the sha256 of the page's one inline script, computed at startup.
 - **Errors → HTTP:** `TktError` code 3 → 409 `{error, changes}`; 5 → 503 with `Retry-After: 1`; "not found" → 404; anything else → 400.
 - **Events:** each SSE client polls the feed every 250 ms without scanning; one shared timer runs a ledger scan every second while any client is connected, so changes from other processes and worktrees appear within about a second. Heartbeat every 5 s (Bun closes idle connections after 10 s).
@@ -173,7 +175,7 @@ Parses every v1 file first (one failure: nothing is migrated). A new ticket beco
 
 **A new API route.** Add it in `App.api()` in `serve.ts`, keep it JSON-in/JSON-out, require `If-Match` for anything based on an earlier read, and test it in `test/tkt/serve.test.ts`, including the security checks.
 
-**A new built-in report.** Add `<name>.sql` and `<name>.md` to `.tickets/templates/`; the installer ships every template in that directory.
+**A new built-in report.** Add `<name>.sql` and `<name>.md` to `src/reports/` and to `BUILT_IN` in `report.ts` (the order there is the order of `tkt report --list` and the web's report menu). Test it in `test/tkt/cli.test.ts` and list it in the user guide §10 and the skill.
 
 **A new limitation.** Whenever a change reveals something tkt does not do, add it to `limitations.md` in the same change.
 

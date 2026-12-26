@@ -29,7 +29,8 @@ Tickets live in `.tickets/` as an event record: every action on a ticket (filing
 | Claim / release | `./bin/tkt claim <ID>` / `./bin/tkt release <ID>` |
 | Add a comment | `./bin/tkt comment <ID> "text"` (or `--stdin`) |
 | What changed since I looked | `./bin/tkt changes --since <cursor>` |
-| Reports | `./bin/tkt report --template summary` (also `weekly`; `component --component Auth`) |
+| Activity by day / week | `./bin/tkt report --template activity` (`--by week --last 8`; `--json` for the rows) |
+| Other reports | `./bin/tkt report --list`; `--template summary` (also `weekly`; `component --component Auth`) |
 | Validate | `./bin/tkt config validate` |
 | Web interface | `./bin/tkt serve` (127.0.0.1 only; prints its URL) |
 
@@ -61,7 +62,7 @@ git commit -m "ticket: close <ID>"
 ```
 
 ### Report templates
-Templates live in `.tickets/templates/` as paired `.sql` + `.md` files. The SQL file uses `-- @section: name` to define named result sets. The MD file uses `{{name}}` to inject them as markdown tables. Built-in variables: `{{date}}`, `{{project.name}}`, `{{project.repo}}`. Any `--flag value` passed to `tkt report` is also available as `{{flag}}` in both files.
+The built-in reports (`activity`, `summary`, `weekly`, `component`) are `src/reports/<name>.sql` + `.md`, embedded in the binary; the web interface's Reports page shows the same reports. A project adds its own, or replaces a built-in one, in `.tickets/templates/`. The SQL file declares parameters (`-- @param: by = day | week`) and named result sets (`-- @section: name`); the MD file places them with `{{name}}`. Built-in variables: `{{date}}`, `{{project.name}}`, `{{project.repo}}`; every parameter and `--flag value` is `{{flag}}` in both files.
 
 ### The index is a cache
 The event files are the record. tkt keeps a disposable index in `.git/tkt/` (never committed) in sync automatically; it notices commits, checkouts, pulls, other worktrees and deleted files. `./bin/tkt sync` forces a refresh; `./bin/tkt sync --rebuild` recreates it.

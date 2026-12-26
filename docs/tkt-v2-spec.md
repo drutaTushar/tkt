@@ -203,6 +203,10 @@ All routing is in the URL hash (`#/…`), so the server never needs to know the 
   - Cards are ordered by priority, then severity, then age. Statuses found on tickets but missing from the config get their own column.
   - Dragging a card to another column changes its status, conditional on the rev the card showed. On a conflict, the card snaps back and a notice says who changed what.
 - **List `#/list`:** a sortable table with the same filters, columns from the config.
+- **Reports `#/reports/<name>`** (default `activity`; §7):
+  - A report menu (`tkt report --list`) and a control per declared parameter: a select for choices, and for parameters named after a field (`component`, `severity`, `priority`, `type`, `status`, `environment`, `label`, `assignee`), the configured values; a number or text box otherwise. Values are remembered per report; **Defaults** forgets them. A parameter without a default must be chosen before the report runs.
+  - The report's Markdown layout drawn as headings, paragraphs and real tables. Ticket ids, and the title in the same row, link to the ticket. A column of numbers gets bars scaled to its largest value; zeros are muted.
+  - It reloads on change events, honours the Live/Branch switch, and **Copy Markdown** copies the same text `tkt report` prints. A line under it gives the equivalent `tkt report … --json` command.
 - **Ticket `#/t/<id>`:**
   - Editable title.
   - A grid of field selects (enums from the config; assignee from `team`).
@@ -222,7 +226,7 @@ There are no claim or release buttons. The web scope is view, new, update and co
 
 ### 6.4 HTTP API
 
-All paths are relative (`api/…`), so the UI works under any proxy prefix. The server routes on the last `/api/meta|events|tickets…` in the path, so even a prefix that contains `/api/` works.
+All paths are relative (`api/…`), so the UI works under any proxy prefix. The server routes on the last `/api/meta|events|tickets|reports…` in the path, so even a prefix that contains `/api/` works.
 
 | Method | Path | Input | Output |
 |---|---|---|---|
@@ -233,6 +237,8 @@ All paths are relative (`api/…`), so the UI works under any proxy prefix. The 
 | PATCH | `api/tickets/:id` | `{set, sets, add, remove, description?, if?}`, header `If-Match: "<rev>"` | Write result, or 409 |
 | POST | `api/tickets/:id/comments` | `{body}` | 201, write result |
 | GET | `api/events` | `Last-Event-ID` or `?since=<cursor>` | Server-sent events |
+| GET | `api/reports` | | `[{template, source, title, params}]`, as `tkt report --list --json` |
+| GET | `api/reports/:name` | `?scope=` and the report's parameters (`?by=week&last=8`) | The report, as `tkt report --template <name> --json`; 400 for a bad or missing parameter, 404 for an unknown report |
 
 - **Status codes:**
   - 400: invalid field or value.
@@ -289,7 +295,12 @@ Two traps found and avoided:
   - `tickets`: the v1 columns, plus `conflicts` and `branches`.
   - `comments`: as in v1.
   - `events`: the ledger events, replacing v1's feed table.
-- The shipped templates use only `tickets` and `comments` and keep working unchanged.
+  - `statuses`: the configured statuses (`name`, `position`, `done`), so templates need not name the done statuses.
+- **Reports** are one definition for agents and people:
+  - A template is `<name>.sql` plus `<name>.md`. The SQL declares parameters, `-- @param: name` (required), `-- @param: name = default` (a numeric default makes it a whole number) or `-- @param: name = a | b` (choices, the first is the default), then named queries, `-- @section: name`. The Markdown places each section with `{{name}}`.
+  - Built in, embedded in the binary: `activity` (by day or week from the events: opened, closed, comments, tickets touched, moves between statuses, actors; then the tickets closed and opened, and each actor's work), `summary`, `weekly` and `component`. A project adds or replaces templates in `.tickets/templates/`; an untouched copy of a template an earlier installer put there is ignored.
+  - One run returns `{template, source, title, scope, generated_at, params: [{name, default, choices, value}], sections: {name: [row]}, layout: [{text} | {section}], markdown}`. `tkt report` prints `markdown`; `--json` prints it all; `GET api/reports/<name>` returns it to the web page, which draws `layout`.
+  - Dates are bucketed in the local time zone of the machine running tkt.
 
 ---
 

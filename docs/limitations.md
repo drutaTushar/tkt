@@ -98,7 +98,7 @@ Measured numbers and the supported envelope are in the [contract](factory-contra
 |---|---|---|
 | **Every command scans every ticket directory in every worktree.** | About 4 ms per worktree per 1,000 tickets. Supported: about 12 worktrees at 1,000 tickets, or 4 at 5,000. | Stay within the envelope, or measure first. |
 | **Each unmerged branch costs git work** on the first command after any commit. | About 2 ms per branch: 50 unmerged branches add about 0.1 s. | Delete merged and abandoned branches. |
-| **`query` and `report` rebuild their snapshot on every run.** | About 70–100 ms at 1,000 tickets, on top of the command's scan. | Fine for interactive use. |
+| **`query` and `report` rebuild their snapshot on every run.** | About 70–100 ms at 1,000 tickets, on top of the command's scan. An open Reports page reruns its report on changes, at most one run at a time, about every 300 ms. | Fine for interactive use. |
 | **`tkt sync` re-renders this worktree's whole view.** | About 300 ms at 1,000 tickets (it skips unchanged files). The git hooks run it on checkout, merge and rebase. | Fine for interactive use. |
 
 ## 9. Command line
@@ -107,7 +107,10 @@ Measured numbers and the supported envelope are in the [contract](factory-contra
 |---|---|---|
 | **Human-readable output can change in any release.** | Scripts parsing it break. | Programs use `--json`. Its shapes are versioned ([contract](factory-contract.md) §5.3). |
 | **No interactive form.** The yad desktop form was removed in v2. | `tkt new` needs `--title` (and other flags) or a JSON object on stdin. | Use the flags, `--stdin`, Claude Code with the tkt skill, or the web interface. |
-| **`tkt init` creates no report templates.** | `tkt report` has nothing to run in a fresh project. | Copy templates into `.tickets/templates/`. |
+| **Reports are tables.** The web page adds bars to columns of counts, but there are no charts. | Trends over many weeks read as a column of numbers. | `tkt report … --json` and chart the rows elsewhere. |
+| **Report days are in the time zone of the machine running tkt.** | A browser in another zone sees the server's days; an agent with a different `TZ` buckets differently. | Start `tkt serve` (and agents) with the `TZ` you want. |
+| **`activity` counts what the events record.** A v1 ticket's migration event carries its final state at its creation time. | v1 tickets closed before the migration count as opened and closed on the day they were filed. A close on an unmerged branch counts on the day it was written. | None; history after the migration is exact. |
+| **A project template replaces the built-in one of that name completely.** | Improvements to that built-in report in later tkt versions do not reach the project. | Delete the project's copy to get the built-in one back (`tkt report --list` shows which is used). |
 | **`query` is read-only SQL over a snapshot.** | Lists are comma-joined text (`labels`, `depends_on`). `rev` and `branches` are as of that moment. | Change tickets with `update`, `comment`, `claim`. |
 | **`depends_on` is checked only when it is written.** | A dependency that later leaves the live view (it existed only on a branch that was deleted) blocks `--ready` for good; `config validate` warns about it. | Pass `update --depends-on` the remaining list (it sets the whole list). |
 
@@ -143,7 +146,8 @@ Measured numbers and the supported envelope are in the [contract](factory-contra
 | **Every edit is conditional on the rev the page showed.** Any change in between, even a comment, makes the edit fail (409), exactly as `--if-rev` does on the command line. | The page shows who changed what, reloads, and you redo the edit. Pages reload by themselves within about a second of a change, so this is rare unless agents are busy on that ticket. | Redo it. |
 | **One project per server.** | No multi-repository view. | Run one server per project, each on its own port. |
 | **The board and list load every ticket in one request** and filter in the browser. | Measured with 1,000 tickets and 12 worktrees: 170–200 ms and 413 KB per load. Each change triggers at most one reload per open page about every 250 ms, plus a `git status` for the uncommitted count. Larger projects are not measured. | Close idle tabs on very busy projects. |
-| **Plain text only.** | Markdown is not rendered; only `http(s)` links are made clickable. No attachments: `screenshot` and `logfile` are text fields. | Put files in the repository and link to them. |
+| **A report runs in the server's process.** | A slow template query (a project's own SQL) delays every other request until it finishes. The built-in reports take tens of milliseconds at 1,000 tickets. | Keep project templates to plain queries; test them with `tkt report` first. |
+| **Plain text only.** | Markdown is not rendered (report pages draw only headings, paragraphs and their tables); only `http(s)` links are made clickable. No attachments: `screenshot` and `logfile` are text fields. | Put files in the repository and link to them. |
 | **Some fields are read-only in the page:** `reproducible`, `repro_rate`, `date_observed`, `screenshot`, `logfile`, and any unknown key. Labels are limited to the configured list. | Shown, but not editable. | `tkt update`. |
 | **No claim or release buttons** (by design: claims are a factory primitive). | Status and assignee can still be set by hand. | `tkt claim` / `tkt release`. |
 | **Dragging cards needs a mouse.** | Touch screens cannot drag. | Change the status on the ticket page. |

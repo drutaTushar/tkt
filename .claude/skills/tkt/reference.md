@@ -21,7 +21,8 @@ Every command takes `--json`: results as JSON on stdout, errors as JSON on stder
 | `tkt changes [--since <cursor>] [--wait <s>] [--ticket <ID>] [--limit N]` | Change feed. |
 | `tkt sync [--rebuild] [--quiet]` | Refresh the index and the rendered view now (normally automatic). `--rebuild` recreates the index and resets the feed. |
 | `tkt query "<SQL>" [--branch]` | Read-only SQL over a snapshot. |
-| `tkt report --template <name> [--flag value ...]` | Markdown report from `.tickets/templates/<name>.sql` + `.md`. |
+| `tkt report [--template <name>] [--<param> value ...] [--branch]` | A report: Markdown, or every table's rows with `--json`. Built in: `activity` (`--by day\|week --last N`), `summary` (default), `weekly` (`--days N`), `component` (`--component X`). |
+| `tkt report --list` | Every report (built-in and the project's own) with its parameters. |
 | `tkt schema` | SQL tables and this project's valid values. |
 | `tkt config validate` / `config get <key>` / `config dump` | Check everything against the config / print config values. |
 | `tkt migrate [--dry-run]` | Convert tkt v1 ticket files; update this skill and the git hooks. |
@@ -100,6 +101,8 @@ Ignore fields you don't know; new ones may be added.
 
 **Log entry** (`log --json`, an array, oldest first): `{ event, at, actor, op, parents, set, add, remove, body, branches, here }`.
 
+**Report** (`report --json`): `{ "template", "source": "built-in"|"project", "title", "scope", "generated_at", "params": [ { "name", "default", "choices", "value" } ], "sections": { "<name>": [ row, ... ] }, "layout": [ {"text"} | {"section"} ], "markdown" }`. Rows are objects keyed by the section's column names. For `activity`: `per_period` (`day` or `week`, `opened`, `closed`, `comments`, `tickets`, `moved_to`, `actors`; newest first, quiet days included), `closed` and `opened` (one row per ticket event, newest first, with local times), `by_actor`. Days are in the local time zone.
+
 ## Config (`.tickets/config.yml`)
 
 | Key | Meaning |
@@ -119,9 +122,10 @@ A fresh in-memory snapshot of the live view (or of this checkout with `--branch`
 
 - `tickets`: one row per ticket. Columns: the fields (`id, title, type, status, severity, priority, component, assignee, reporter, environment, affected_version, ...`), `labels` and `depends_on` (comma-joined), `description`, `created_at`, `updated_at`, `rev`, `conflicts` (comma-joined field names), `branches`, `unmerged` (0/1).
 - `comments`: `ticket_id, author, body, created_at, event`.
-- `events`: every change: `event, ticket_id, at, actor, op, sets, adds, removes, body, body_is, branches`.
+- `events`: every change: `event, ticket_id, at, actor, op, sets, adds, removes, body, body_is, branches`. A status change is `json_extract(sets, '$.status')`; `at` is UTC (`date(at, 'localtime')` for the local day).
+- `statuses`: `name, position, done` (config order; `done = 1` for `workflow.done`).
 
-Report templates: `.tickets/templates/<name>.sql` holds `-- @section: name` blocks; `<name>.md` uses `{{name}}` for each result table, plus `{{date}}`, `{{project.name}}`, `{{project.repo}}`, and `{{flag}}` for every `--flag value` given to `tkt report` (quote-escaped inside SQL, so put it inside `'...'`).
+Report templates: a project's own go in `.tickets/templates/` (a name of a built-in one replaces it). `<name>.sql` declares parameters (`-- @param: component`, `-- @param: days = 7`, `-- @param: by = day | week`) and then `-- @section: name` queries; `<name>.md` uses `{{name}}` for each result table, plus `{{date}}`, `{{project.name}}`, `{{project.repo}}`, and `{{flag}}` for every parameter or `--flag value` (quote-escaped inside SQL, so put it inside `'...'`).
 
 ## Files
 
@@ -130,6 +134,6 @@ Report templates: `.tickets/templates/<name>.sql` holds `-- @section: name` bloc
 | `.tickets/<shard>/<ID>/<event>.md` | Event files: the record. Committed. Written only by tkt, never changed. |
 | `.tickets/.view/<ID>.md` | Rendered current state. Not committed. Read-only cache. |
 | `.tickets/config.yml` | Project config. Committed. |
-| `.tickets/templates/` | Report templates. Committed. |
+| `.tickets/templates/` | The project's own report templates (the built-in ones are in tkt). Committed. |
 | `.claude/skills/tkt/` | This skill. Committed. Installed by `tkt init`, updated by `tkt migrate`. |
 | `.git/tkt/` | The index, write lock and change feed. Never committed; safe to delete (`tkt sync --rebuild`). |

@@ -147,6 +147,33 @@ describe("tkt serve", () => {
     expect(bad.err).toContain('--theme expects auto, light or dark, got "blue"');
   });
 
+  test("reports: the list, a run with query parameters (the rows tkt report --json gives), errors", async () => {
+    const r = project();
+    const id = await newTicket(r, ["--component", "Auth"]);
+    await ok(r, ["update", id, "--status", "closed"]);
+    const { url } = await serve(r);
+    const list = await (await fetch(`${url}proxy/8080/api/reports`)).json();
+    expect(list.map((x: any) => x.template)).toEqual(["activity", "summary", "weekly", "component"]);
+    const res = await fetch(`${url}api/reports/activity?by=week&last=2&scope=live`);
+    expect(res.status).toBe(200);
+    const web = await res.json();
+    const cli = await ok(r, ["report", "--template", "activity", "--by", "week", "--last", "2"]);
+    expect(web.sections).toEqual(cli.sections);
+    expect(web.markdown).toBe(cli.markdown);
+    expect(web.sections.per_period[0]).toMatchObject({ opened: 1, closed: 1 });
+    expect((await (await fetch(`${url}api/reports/component?component=Auth`)).json()).sections.tickets).toMatchObject([{ id }]);
+    for (const [path, status, error] of [
+      ["component", 400, `Report "component" needs --component <value>.`],
+      ["activity?by=month", 400, `--by expects day or week, got "month"`],
+      ["nope", 404, `Template "nope" not found. Available: activity, summary, weekly, component`],
+    ] as const) {
+      const x = await fetch(`${url}api/reports/${path}`);
+      expect(x.status).toBe(status);
+      expect((await x.json()).error).toBe(error);
+    }
+    expect((await send(`${url}api/reports/activity`, "POST", {})).status).toBe(404);
+  });
+
   test("--actor-header: writes are recorded as the proxy's user; without the header, as the server", async () => {
     const r = project();
     const { url } = await serve(r, ["--actor-header", "X-Remote-User"]);

@@ -5,7 +5,9 @@ import { fieldOf, Tickets } from "./tickets";
 // `query` and `report` run against an in-memory SQLite database built from
 // the chosen view on every run (docs/tkt-v2-spec.md §7): read-only by
 // construction, never stale, no file to keep in sync. Column names follow v1
-// so existing templates and queries keep working.
+// so existing templates and queries keep working. `statuses` is the config's
+// list in order, with done = 1 for workflow.done: reports use it instead of
+// naming statuses.
 
 export const SNAPSHOT_DDL = `
 CREATE TABLE tickets (
@@ -22,6 +24,9 @@ CREATE TABLE events (
   event TEXT PRIMARY KEY, ticket_id TEXT, at TEXT, actor TEXT, op TEXT,
   sets TEXT, adds TEXT, removes TEXT, body TEXT, body_is TEXT, branches TEXT
 );
+CREATE TABLE statuses (
+  name TEXT PRIMARY KEY, position INTEGER, done INTEGER
+);
 CREATE INDEX comments_ticket ON comments(ticket_id);
 CREATE INDEX events_ticket ON events(ticket_id, at);
 `;
@@ -33,7 +38,9 @@ export function snapshot(t: Tickets, scope: Scope): Database {
   const insT = db.prepare(`INSERT INTO tickets VALUES (${Array(25).fill("?").join(",")})`);
   const insC = db.prepare("INSERT INTO comments (ticket_id, author, body, created_at, event) VALUES (?,?,?,?,?)");
   const insE = db.prepare("INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?)");
+  const insS = db.prepare("INSERT OR IGNORE INTO statuses VALUES (?,?,?)");
   db.transaction(() => {
+    (t.cfg.statuses ?? []).forEach((s, i) => insS.run(s, i + 1, t.wf.done.includes(s) ? 1 : 0));
     for (const { ticket: x, log } of all) {
       const f = (k: string) => fieldOf(x, k);
       const branches = new Set<string>();
