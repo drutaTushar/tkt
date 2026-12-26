@@ -5,6 +5,7 @@ import { cmdInit } from "./commands/init";
 import { cmdList } from "./commands/list";
 import { cmdMigrate } from "./commands/migrate";
 import { cmdNew } from "./commands/new";
+import { cmdPin, cmdPins, cmdUnpin } from "./commands/pins";
 import { cmdReport } from "./commands/report";
 import { cmdSchema } from "./commands/schema";
 import { cmdLog, cmdQuery, cmdShow } from "./commands/show";
@@ -37,6 +38,10 @@ Commands:
   comment <ID> <text>|--stdin   Add a comment (never conflicts)
   claim <ID> [--from <actor>]   Assign to yourself and start (workflow.claimable → workflow.claimed); idempotent
   release <ID> [--from <actor>] Give a claim back (→ workflow.released)
+  pin <ID>... [--to LIST]       Pin tickets to come back to (default list: your actor name); --note "why"
+  unpin <ID>... | --done        Unpin, from every list or --from LIST; --done: the pinned tickets now done
+  pins [LIST]                   Pinned tickets by list, latest first, with status and note (not committed:
+                                pins are kept on this machine, for every worktree of the clone)
   changes [--since <cursor>]    Change feed (--wait <seconds> --ticket <ID> --limit N)
   sync [--rebuild]              Refresh the live index now (normally automatic); --rebuild starts it over
   query <sql> [--branch]        Read-only SQL over a snapshot of the tickets (see: tkt schema)
@@ -76,6 +81,9 @@ try {
     case "comment": await cmdComment(args); break;
     case "claim":   cmdClaim(args); break;
     case "release": cmdRelease(args); break;
+    case "pin":     cmdPin(args); break;
+    case "unpin":   cmdUnpin(args); break;
+    case "pins":    cmdPins(args); break;
     case "changes": await cmdChanges(args); break;
     case "sync":    cmdSync(args); break;
     case "query":   cmdQuery(args); break;

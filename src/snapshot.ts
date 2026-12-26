@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import type { Scope } from "./ledger/ledger";
+import { readPins } from "./pins";
 import { fieldOf, Tickets } from "./tickets";
 
 // `query` and `report` run against an in-memory SQLite database built from
@@ -7,7 +8,7 @@ import { fieldOf, Tickets } from "./tickets";
 // construction, never stale, no file to keep in sync. Column names follow v1
 // so existing templates and queries keep working. `statuses` is the config's
 // list in order, with done = 1 for workflow.done: reports use it instead of
-// naming statuses.
+// naming statuses. `pins` are the pinned tickets of every list (tkt pins).
 
 export const SNAPSHOT_DDL = `
 CREATE TABLE tickets (
@@ -27,6 +28,9 @@ CREATE TABLE events (
 CREATE TABLE statuses (
   name TEXT PRIMARY KEY, position INTEGER, done INTEGER
 );
+CREATE TABLE pins (
+  list TEXT, ticket_id TEXT, note TEXT, pinned_by TEXT, pinned_at TEXT, PRIMARY KEY (list, ticket_id)
+);
 CREATE INDEX comments_ticket ON comments(ticket_id);
 CREATE INDEX events_ticket ON events(ticket_id, at);
 `;
@@ -39,8 +43,11 @@ export function snapshot(t: Tickets, scope: Scope): Database {
   const insC = db.prepare("INSERT INTO comments (ticket_id, author, body, created_at, event) VALUES (?,?,?,?,?)");
   const insE = db.prepare("INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?)");
   const insS = db.prepare("INSERT OR IGNORE INTO statuses VALUES (?,?,?)");
+  const insP = db.prepare("INSERT INTO pins VALUES (?,?,?,?,?)");
+  const pins = readPins(t).pins;
   db.transaction(() => {
     (t.cfg.statuses ?? []).forEach((s, i) => insS.run(s, i + 1, t.wf.done.includes(s) ? 1 : 0));
+    for (const p of pins) insP.run(p.list, p.id, p.note, p.pinned_by, p.pinned_at);
     for (const { ticket: x, log } of all) {
       const f = (k: string) => fieldOf(x, k);
       const branches = new Set<string>();

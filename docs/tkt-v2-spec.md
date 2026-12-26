@@ -195,12 +195,13 @@ All routing is in the URL hash (`#/…`), so the server never needs to know the 
   - Project name and a scope toggle: **Live** | **Branch: `<branch>`**.
   - **Go to ticket**, on every page: tickets whose id or title contains every word typed drop down under it (not done first, then the most recently changed); arrow keys and Enter, or a click, open one. `/` focuses it.
   - Who you are (actor), the connection state (live / reconnecting), the number of uncommitted ticket changes in the server's worktree, and **New ticket**.
+  - **📌 N pinned**, when pinned tickets are not done yet: N counts them, and a click opens the list filtered to them (Pinned: any list, Status: not done).
   - The scope, filters, sort order and collapsed columns are remembered in the browser (`localStorage`).
 - **Board `#/`:**
   - One column per configured status, in config order. Done columns can be collapsed.
   - Each card shows id, title, priority, severity, assignee and labels.
-  - Badges: ⚠ *conflicted*, and ⎇ *unmerged* with branch names (the card's state comes from a branch not merged into this checkout).
-  - Filter bar: text (every word in the id or title), status (or "not done": any status outside `workflow.done`), priority, severity, assignee (or unassigned), component, label, type, and "conflicted only" / "not merged here only". On the board, a status filter also hides the columns it excludes.
+  - Badges: ⚠ *conflicted*, ⎇ *unmerged* with branch names (the card's state comes from a branch not merged into this checkout), and 📌 with the pin list (the note, who and when on hover).
+  - Filter bar: text (every word in the id or title), status (or "not done": any status outside `workflow.done`), priority, severity, assignee (or unassigned), component, label, type, "conflicted only" / "not merged here only", and, when anything is pinned, Pinned (any list, or one list). On the board, a status filter also hides the columns it excludes.
   - Cards are ordered by priority, then severity, then age. Statuses found on tickets but missing from the config get their own column.
   - Dragging a card to another column changes its status, conditional on the rev the card showed. On a conflict, the card snaps back and a notice says who changed what.
 - **List `#/list`:** a sortable table with the same filters, columns from the config.
@@ -209,6 +210,7 @@ All routing is in the URL hash (`#/…`), so the server never needs to know the 
   - The report's Markdown layout drawn as headings, paragraphs and real tables. Ticket ids, and the title in the same row, link to the ticket. A column of numbers gets bars scaled to its largest value; zeros are muted.
   - It reloads on change events, honours the Live/Branch switch, and **Copy Markdown** copies the same text `tkt report` prints. A line under it gives the equivalent `tkt report … --json` command.
 - **Ticket `#/t/<id>`:**
+  - The ticket's pins, with their notes, under the breadcrumb.
   - Editable title.
   - A grid of field selects (enums from the config; assignee from `team`).
   - Label chips (add/remove become set operations).
@@ -223,11 +225,11 @@ All routing is in the URL hash (`#/…`), so the server never needs to know the 
   - If you are editing the title or description when the ticket changes, it is not reloaded under you: a notice ("This ticket was just changed by agent3") offers "Discard my edit and reload". Saving anyway is still conditional on the rev you loaded, so it fails with what changed rather than overwriting.
   - After any failed write the page shows the reason (who changed what, or "busy") and reloads the latest state.
 
-There are no claim or release buttons. The web scope is view, new, update and comment (decided); claims are a factory primitive.
+There are no claim or release buttons. The web scope is view, new, update and comment (decided); claims are a factory primitive. Pins are shown but not changed: pinning is done by the agent the user asks, or `tkt pin`.
 
 ### 6.4 HTTP API
 
-All paths are relative (`api/…`), so the UI works under any proxy prefix. The server routes on the last `/api/meta|events|tickets|reports…` in the path, so even a prefix that contains `/api/` works.
+All paths are relative (`api/…`), so the UI works under any proxy prefix. The server routes on the last `/api/meta|events|tickets|reports|pins…` in the path, so even a prefix that contains `/api/` works.
 
 | Method | Path | Input | Output |
 |---|---|---|---|
@@ -239,6 +241,7 @@ All paths are relative (`api/…`), so the UI works under any proxy prefix. The 
 | POST | `api/tickets/:id/comments` | `{body}` | 201, write result |
 | GET | `api/events` | `Last-Event-ID` or `?since=<cursor>` | Server-sent events |
 | GET | `api/reports` | | `[{template, source, title, params}]`, as `tkt report --list --json` |
+| GET | `api/pins` | `?scope=` | The pin lists, as `tkt pins --json` |
 | GET | `api/reports/:name` | `?scope=` and the report's parameters (`?by=week&last=8`) | The report, as `tkt report --template <name> --json`; 400 for a bad or missing parameter, 404 for an unknown report |
 
 - **Status codes:**
@@ -255,6 +258,7 @@ All paths are relative (`api/…`), so the UI works under any proxy prefix. The 
 - **Event stream:**
   - Each message has `id: <cursor>` and data `{ticket, kind, actor, op, event}`.
   - When the epoch changes, `event: reset` tells the client to refetch everything.
+  - `event: pins` (no id) says the pins changed; the client refetches `api/pins`. Pins are not ledger events, so they are not in the feed.
   - The browser's automatic reconnect sends `Last-Event-ID`, so no change is missed.
   - A comment line is sent every 5 s. Verified: Bun closes idle connections after 10 s, and proxies drop silent ones.
   - The server polls the feed every 250 ms and rescans files every second, only while at least one client is connected. An unknown or malformed cursor is treated like a reset.
@@ -297,6 +301,7 @@ Two traps found and avoided:
   - `comments`: as in v1.
   - `events`: the ledger events, replacing v1's feed table.
   - `statuses`: the configured statuses (`name`, `position`, `done`), so templates need not name the done statuses.
+  - `pins`: the pinned tickets of every list (`list`, `ticket_id`, `note`, `pinned_by`, `pinned_at`).
 - **Reports** are one definition for agents and people:
   - A template is `<name>.sql` plus `<name>.md`. The SQL declares parameters, `-- @param: name` (required), `-- @param: name = default` (a numeric default makes it a whole number) or `-- @param: name = a | b` (choices, the first is the default), then named queries, `-- @section: name`. The Markdown places each section with `{{name}}`.
   - Built in, embedded in the binary: `activity` (by day or week from the events: opened, closed, comments, tickets touched, moves between statuses, actors; then the tickets closed and opened, and each actor's work), `summary`, `weekly` and `component`. A project adds or replaces templates in `.tickets/templates/`; an untouched copy of a template an earlier installer put there is ignored.

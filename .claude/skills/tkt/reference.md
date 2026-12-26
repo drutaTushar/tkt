@@ -18,6 +18,9 @@ Every command takes `--json`: results as JSON on stdout, errors as JSON on stder
 | `tkt comment <ID> <text>` / `tkt comment <ID> --stdin` | Add a comment (never conflicts). |
 | `tkt claim <ID> [--from <actor>] [--if-rev N]` | Assign to yourself and move to `workflow.claimed`. |
 | `tkt release <ID> [--from <actor>]` | Unassign and move to `workflow.released`. |
+| `tkt pin <ID>... [--to <list>] [--note "why"]` | Pin tickets to a list (default: your actor name). Again: only the note changes. Result: `{ list, pinned: [ids], unchanged: [ids] }`. |
+| `tkt unpin <ID>... [--from <list>]` / `tkt unpin --done [--from <list>]` | Unpin from every list (or one); `--done`: the pinned tickets now done. Result: `{ unpinned: [{list, id}], not_pinned: [ids] }`. |
+| `tkt pins [<list>]` | The pin lists, most recently changed first (JSON shape below). |
 | `tkt changes [--since <cursor>] [--wait <s>] [--ticket <ID>] [--limit N]` | Change feed. |
 | `tkt sync [--rebuild] [--quiet]` | Refresh the index and the rendered view now (normally automatic). `--rebuild` recreates the index and resets the feed. |
 | `tkt query "<SQL>" [--branch]` | Read-only SQL over a snapshot. |
@@ -101,6 +104,8 @@ Ignore fields you don't know; new ones may be added.
 
 **Log entry** (`log --json`, an array, oldest first): `{ event, at, actor, op, parents, set, add, remove, body, branches, here }`.
 
+**Pin lists** (`pins --json`, an array, most recently changed first): `[ { "list": "payments", "updated_at", "tickets": [ { "list", "id", "note", "pinned_by", "pinned_at", "done": false, "ticket": <list item> | null } ] } ]`. In each list the tickets not done come first, then the most recently pinned. `ticket` is `null` when the ticket is not in the live view.
+
 **Report** (`report --json`): `{ "template", "source": "built-in"|"project", "title", "scope", "generated_at", "params": [ { "name", "default", "choices", "value" } ], "sections": { "<name>": [ row, ... ] }, "layout": [ {"text"} | {"section"} ], "markdown" }`. Rows are objects keyed by the section's column names. For `activity`: `per_period` (`day` or `week`, `opened`, `closed`, `comments`, `tickets`, `moved_to`, `actors`; newest first, quiet days included), `closed` and `opened` (one row per ticket event, newest first, with local times), `by_actor`. Days are in the local time zone.
 
 ## Config (`.tickets/config.yml`)
@@ -124,6 +129,7 @@ A fresh in-memory snapshot of the live view (or of this checkout with `--branch`
 - `comments`: `ticket_id, author, body, created_at, event`.
 - `events`: every change: `event, ticket_id, at, actor, op, sets, adds, removes, body, body_is, branches`. A status change is `json_extract(sets, '$.status')`; `at` is UTC (`date(at, 'localtime')` for the local day).
 - `statuses`: `name, position, done` (config order; `done = 1` for `workflow.done`).
+- `pins`: `list, ticket_id, note, pinned_by, pinned_at` (every list; join `pins.ticket_id = tickets.id`).
 
 Report templates: a project's own go in `.tickets/templates/` (a name of a built-in one replaces it). `<name>.sql` declares parameters (`-- @param: component`, `-- @param: days = 7`, `-- @param: by = day | week`) and then `-- @section: name` queries; `<name>.md` uses `{{name}}` for each result table, plus `{{date}}`, `{{project.name}}`, `{{project.repo}}`, and `{{flag}}` for every parameter or `--flag value` (quote-escaped inside SQL, so put it inside `'...'`).
 
@@ -136,4 +142,4 @@ Report templates: a project's own go in `.tickets/templates/` (a name of a built
 | `.tickets/config.yml` | Project config. Committed. |
 | `.tickets/templates/` | The project's own report templates (the built-in ones are in tkt). Committed. |
 | `.claude/skills/tkt/` | This skill. Committed. Installed by `tkt init`, updated by `tkt migrate`. |
-| `.git/tkt/` | The index, write lock and change feed. Never committed; safe to delete (`tkt sync --rebuild`). |
+| `.git/tkt/` | The index, write lock and change feed: never committed, safe to delete (`tkt sync --rebuild` recreates them). Also the pins (`_tickets.pins.jsonl`): kept by `sync --rebuild`, lost if you delete the directory. |

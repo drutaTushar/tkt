@@ -174,6 +174,32 @@ describe("tkt serve", () => {
     expect((await send(`${url}api/reports/activity`, "POST", {})).status).toBe(404);
   });
 
+  test("pins: api/pins gives what tkt pins --json gives; the event stream says when pins change", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    const { url } = await serve(r);
+    expect(await (await fetch(`${url}api/pins`)).json()).toEqual([]);
+    const res = await fetch(`${url}api/events`);
+    const reader = res.body!.getReader();
+    let buf = "";
+    const until = async (pred: (s: string) => boolean, ms = 8000) => {
+      const end = Date.now() + ms;
+      while (!pred(buf) && Date.now() < end) {
+        const chunk = await Promise.race([reader.read(), Bun.sleep(end - Date.now()).then(() => null)]);
+        if (chunk && chunk.value) buf += new TextDecoder().decode(chunk.value);
+      }
+      return pred(buf);
+    };
+    await until((s) => s.includes("retry:"));
+    await ok(r, ["pin", id, "--to", "later", "--note", "why"], { actor: "agent-1" });
+    expect(await until((s) => s.includes("event: pins"))).toBe(true);
+    reader.cancel();
+    const web = await (await fetch(`${url}proxy/8080/api/pins?scope=live`)).json();
+    expect(web).toEqual(await ok(r, ["pins"]));
+    expect(web).toMatchObject([{ list: "later", tickets: [{ id, note: "why", pinned_by: "agent-1", done: false }] }]);
+    expect((await send(`${url}api/pins`, "POST", {})).status).toBe(404); // the web interface only shows pins
+  }, 20_000);
+
   test("--actor-header: writes are recorded as the proxy's user; without the header, as the server", async () => {
     const r = project();
     const { url } = await serve(r, ["--actor-header", "X-Remote-User"]);

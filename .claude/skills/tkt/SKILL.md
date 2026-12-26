@@ -1,6 +1,6 @@
 ---
 name: tkt
-description: Use the tkt ticket system of this repository to find, read, file, update, comment on, claim and report on tickets kept in .tickets/ as git-committed event files. Use it whenever the user mentions tickets, bugs to file or track, ticket ids such as 20261208-1a2b3c4d, claiming, assigning or closing work, what changed on tickets, or ticket reports, and before reading or touching anything under .tickets/.
+description: Use the tkt ticket system of this repository to find, read, file, update, comment on, claim and report on tickets kept in .tickets/ as git-committed event files. Use it whenever the user mentions tickets, bugs to file or track, ticket ids such as 20261208-1a2b3c4d, claiming, assigning or closing work, pinning a ticket to come back to or asking what is pinned, what changed on tickets, or ticket reports, and before reading or touching anything under .tickets/.
 ---
 
 # tkt
@@ -43,6 +43,7 @@ tkt provides primitives (file, update, comment, claim, conditional writes, a cha
 | What changed since a cursor | `tkt changes --since <cursor>` (every run prints the next cursor); `--wait 30` blocks until something happens |
 | What happened by day or week: opened, closed, moves, who | `tkt report --template activity --json` (`--by week --last 8`) |
 | Other reports | `tkt report --list`; `summary` (the default), `weekly --days 7`, `component --component Auth`. `--json` gives each table's rows in `sections` |
+| What the user pinned to come back to | `tkt pins --json` (every list, most recently changed first); `tkt pins <list>` for one (see Pins) |
 
 `list` orders by priority, then severity, then age. Ids look like `20261208-1a2b3c4d` (tickets migrated from tkt v1 keep 4 hex digits). Don't guess ids: find them with `list` or `query`.
 
@@ -74,6 +75,16 @@ EOF
 Short tickets can use flags: `tkt new bug --title "..." --component Auth --severity Major --json`. The type is the first argument (or `--type`). Missing fields take the config's `defaults`; `status` starts as `open` and `reporter` is you. The result gives the new `id` and the event file's `path`.
 
 **Claiming.** `tkt claim <ID>` assigns the ticket to you and moves it to the config's `workflow.claimed` status. It succeeds only if the ticket is unassigned and in a `workflow.claimable` status. Claiming a ticket you already hold changes nothing, so retrying is safe. `tkt release <ID>` unassigns it and sets `workflow.released`, only if you hold it. `--from <actor>` takes over or releases someone else's claim, only if they still hold it. Whether and when to claim is your process's decision.
+
+## Pins: tickets the user wants to come back to
+
+Pins are the user's follow-up lists: tickets filed or found during a task that they don't want to lose track of while the task goes on. They are not ticket state: pinning never changes a ticket, its `rev` or its history, writes nothing under `.tickets/` (there is nothing to commit), and stays on this machine, where every worktree of the clone sees it.
+
+- **Pin only when the user asks** ("pin that", "keep this one", "remember this for later", "add it to my list"). Never pin on your own initiative. Put their reason in `--note` when they give one: `tkt pin <ID> --note "check after the auth refactor" --json`. Several ids may follow `pin`.
+- **Lists.** Without `--to`, a pin goes to the list named after your actor (`TKT_ACTOR`, else `$USER`). If the user names a list ("pin it under payments"), use `--to payments`, and keep using that list for the rest of the conversation. Say which list you used. Pinning a pinned ticket again only changes its note.
+- **When the user asks what is pinned** ("what's pinned?", "what was I tracking?", "did I forget anything?"), or comes back to earlier work, run `tkt pins --json` and summarise each list: what is still open (status and note first), then what is done. A ticket whose `ticket` is `null` is not in the live view any more (its branch is gone). Don't unpin anything unless asked.
+- **Unpin when the user says so:** `tkt unpin <ID>` removes it from every list (`--from <list>`: from one); `tkt unpin --done` removes the pinned tickets that are now done.
+- The web interface shows pins (a badge on each ticket, a Pinned filter, a count in the top bar) but cannot change them.
 
 ## Conditions and exit codes
 
@@ -131,3 +142,4 @@ If a tkt call was killed or timed out, its outcome is unknown: re-read before re
 - Plain text only: no attachments, no markdown rendering in the web interface; `screenshot` and `logfile` are text fields.
 - The web interface (`tkt serve`) has no login, listens on 127.0.0.1 only, and writes into the checkout where it was started, uncommitted.
 - Event files are never deleted; the history only grows.
+- Pins live in `.git/tkt/` on this machine: other machines and clones don't see them, and deleting `.git/tkt/` loses them.

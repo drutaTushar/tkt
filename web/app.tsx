@@ -1,8 +1,8 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
 // The tkt web interface (docs/tkt-v2-spec.md §6.3): board, list, reports,
-// ticket and new-ticket pages over the HTTP API. Routing is in the URL hash and every
+// ticket and new-ticket pages over the HTTP API, with pins shown (not changed) everywhere. Routing is in the URL hash and every
 // request path is relative, so the page works under any proxy prefix.
 // Ticket text is only ever inserted as text (React escapes it); links in it
 // are made clickable, markdown is not rendered.
@@ -41,6 +41,8 @@ interface Report extends ReportInfo {
   layout: ({ text: string } | { section: string })[]; markdown: string;
 }
 type Scope = "live" | "branch";
+interface Pin { list: string; id: string; note: string; pinned_by: string; pinned_at: string }
+interface PinList { list: string; updated_at: string; tickets: Pin[] }
 
 // ── API ─────────────────────────────────────────────────────────────────────
 
@@ -149,6 +151,9 @@ function App() {
   const [bumps, setBumps] = useState<Record<string, { n: number; actor: string | null }>>({});
   const [fatal, setFatal] = useState<string | null>(null);
   const [tick, setTick] = useState(0); // counts change events: the reports page reloads on it
+  const [pinLists, setPinLists] = useState<PinList[]>([]);
+  const [storedFilters, setFilters] = useStored<Filters>("filters", NO_FILTERS);
+  const filters = { ...NO_FILTERS, ...storedFilters }; // settings saved by an older page lack the newer filters
   const listSeq = useRef(0); // only the newest response is shown
 
   const loadMeta = useCallback(() => call<Meta>("GET", "api/meta").then(setMeta), []);
@@ -159,8 +164,15 @@ function App() {
     return r.cursor;
   }, [scope]);
   const refresh = useCoalesced(() => Promise.all([loadList(), loadMeta()]), 250);
+  const loadPins = useCallback(() => call<PinList[]>("GET", "api/pins").then(setPinLists).catch(() => {}), []);
+  const pins = useMemo(() => {
+    const byId = new Map<string, Pin[]>();
+    for (const l of pinLists) for (const p of l.tickets) byId.set(p.id, [...(byId.get(p.id) ?? []), p]);
+    return { byId, lists: pinLists.map((l) => l.list) };
+  }, [pinLists]);
 
   useEffect(() => { loadMeta().catch((e) => setFatal(explain(e))); }, [loadMeta]);
+  useEffect(() => { loadPins(); }, [loadPins]);
 
   useEffect(() => {
     let es: EventSource | null = null;
@@ -168,7 +180,8 @@ function App() {
     loadList().then((cursor) => {
       if (closed) return;
       es = new EventSource(`api/events?since=${encodeURIComponent(cursor)}`);
-      es.onopen = () => setConn("live");
+      es.onopen = () => { setConn("live"); loadPins(); };
+      es.addEventListener("pins", () => loadPins());
       es.onerror = () => setConn("reconnecting");
       es.onmessage = (m) => {
         const d = JSON.parse(m.data) as { ticket: string; actor: string | null };
@@ -180,10 +193,11 @@ function App() {
         setBumps((b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, { ...v, n: v.n + 1 }])));
         setTick((n) => n + 1);
         refresh();
+        loadPins();
       });
     }).catch((e) => setFatal(explain(e)));
     return () => { closed = true; es?.close(); };
-  }, [loadList, refresh]);
+  }, [loadList, refresh, loadPins]);
 
   if (fatal) return <div className="fatal">Cannot reach tkt: {fatal}</div>;
   if (!meta) return <div className="loading">Loading…</div>;
@@ -197,11 +211,13 @@ function App() {
   } else if (page === "new") {
     body = <NewTicket meta={meta} onCreated={(id) => { refresh(); location.hash = `#/t/${id}`; }} />;
   } else {
-    body = <Overview meta={meta} items={items} mode={page === "list" ? "list" : "board"} scope={scope} onSaved={refresh} setNotice={setNotice} />;
+    body = <Overview meta={meta} items={items} mode={page === "list" ? "list" : "board"} scope={scope} f={filters} setF={setFilters} pins={pins} onSaved={refresh} setNotice={setNotice} />;
   }
+  const done = meta.config.workflow.done;
+  const openPins = items.filter((i) => pins.byId.has(i.id) && !done.includes(i.fields.status ?? "")).length;
 
   return (
-    <>
+    <PinsCtx.Provider value={pins.byId}>
       <header className="top">
         <a className="brand" href="#/">{meta.project.name}</a>
         <nav>
@@ -215,6 +231,10 @@ function App() {
         </div>
         <GoTo meta={meta} items={items} />
         <span className="spacer" />
+        {openPins ? (
+          <button className="pill pin" title={`${openPins} pinned ticket(s) not done yet: list them`}
+            onClick={() => { setFilters({ ...NO_FILTERS, pinned: NONE, status: NONE }); location.hash = "#/list"; }}>📌 {openPins} pinned</button>
+        ) : null}
         {meta.uncommitted ? <span className="pill warn" title={`In ${meta.worktree}: commit them with git add .tickets`}>{meta.uncommitted} uncommitted ticket change(s)</span> : null}
         <span className={`conn ${conn}`} title="Live updates">{conn === "live" ? "● live" : conn === "connecting" ? "○ connecting" : "○ reconnecting"}</span>
         <span className="who" title="Changes you make are recorded as this actor">{meta.actor}</span>
@@ -222,7 +242,24 @@ function App() {
       </header>
       {notice ? <div className="notice" role="status">{notice} <button onClick={() => setNotice(null)}>Dismiss</button></div> : null}
       <main>{body}</main>
-    </>
+    </PinsCtx.Provider>
+  );
+}
+
+// ── Pins (tkt pin / unpin / pins: changed by agents and the CLI, shown here) ──
+
+const PinsCtx = createContext<Map<string, Pin[]>>(new Map());
+const pinText = (p: Pin) => `Pinned to ${p.list} by ${p.pinned_by}, ${when(p.pinned_at)}${p.note ? `: ${p.note}` : ""}`;
+
+function Pinned({ id }: { id: string }) {
+  const pins = useContext(PinsCtx).get(id) ?? [];
+  if (!pins.length) return null;
+  return (
+    <div className="pinned" title={`Pins are changed with tkt pin and tkt unpin ${id}`}>
+      {pins.map((p) => (
+        <div key={p.list}>📌 Pinned to <b>{p.list}</b> by {p.pinned_by}, {when(p.pinned_at)}{p.note ? <>: <Text text={p.note} /></> : null}</div>
+      ))}
+    </div>
   );
 }
 
@@ -300,8 +337,9 @@ function GoTo({ meta, items }: { meta: Meta; items: Item[] }) {
 
 interface Filters {
   q: string; status: string; priority: string; severity: string; assignee: string; component: string; label: string; type: string; flags: string;
+  pinned: string; // a list name, or NONE: pinned to any list
 }
-const NO_FILTERS: Filters = { q: "", status: "", priority: "", severity: "", assignee: "", component: "", label: "", type: "", flags: "" };
+const NO_FILTERS: Filters = { q: "", status: "", priority: "", severity: "", assignee: "", component: "", label: "", type: "", flags: "", pinned: "" };
 const NONE = "\0"; // the extra choice of a filter: "unassigned", "not done"
 
 /** Does a status pass the status filter? NONE means "not done": any status outside workflow.done. */
@@ -315,7 +353,7 @@ function matches(i: Item, q: string): boolean {
   return q.toLowerCase().split(/\s+/).every((w) => text.includes(w));
 }
 
-function applyFilters(items: Item[], f: Filters, meta: Meta): Item[] {
+function applyFilters(items: Item[], f: Filters, meta: Meta, pins: Map<string, Pin[]>): Item[] {
   return items.filter((i) =>
     matches(i, f.q) &&
     statusMatches(f, i.fields.status ?? "", meta) &&
@@ -326,10 +364,11 @@ function applyFilters(items: Item[], f: Filters, meta: Meta): Item[] {
     (!f.type || i.fields.type === f.type) &&
     (!f.label || (i.sets.labels ?? []).includes(f.label)) &&
     (f.flags !== "conflicted" || i.conflicts.length > 0) &&
-    (f.flags !== "unmerged" || i.unmerged));
+    (f.flags !== "unmerged" || i.unmerged) &&
+    (!f.pinned || (f.pinned === NONE ? pins.has(i.id) : (pins.get(i.id) ?? []).some((p) => p.list === f.pinned))));
 }
 
-function FilterBar({ meta, items, f, set }: { meta: Meta; items: Item[]; f: Filters; set: (f: Filters) => void }) {
+function FilterBar({ meta, items, lists, f, set }: { meta: Meta; items: Item[]; lists: string[]; f: Filters; set: (f: Filters) => void }) {
   const c = meta.config;
   const assignees = [...new Set([...c.team, ...items.map((i) => i.fields.assignee ?? "").filter(Boolean)])].sort();
   // The config's values in its order, then any value a ticket has that the config no longer lists.
@@ -358,29 +397,37 @@ function FilterBar({ meta, items, f, set }: { meta: Meta; items: Item[]; f: Filt
         <option value="conflicted">⚠ Conflicted only</option>
         <option value="unmerged">⎇ Not merged here only</option>
       </select>
+      {lists.length || f.pinned ? (
+        <select aria-label="Pinned" value={f.pinned} onChange={(e) => set({ ...f, pinned: e.target.value })}>
+          <option value="">Pinned or not</option>
+          <option value={NONE}>📌 Pinned, any list</option>
+          {[...lists, ...(f.pinned && f.pinned !== NONE && !lists.includes(f.pinned) ? [f.pinned] : [])].map((l) => <option key={l} value={l}>📌 {l}</option>)}
+        </select>
+      ) : null}
       {JSON.stringify(f) !== JSON.stringify(NO_FILTERS) ? <button onClick={() => set(NO_FILTERS)}>Clear</button> : null}
     </div>
   );
 }
 
 function Badges({ item }: { item: Item }) {
+  const pins = useContext(PinsCtx).get(item.id) ?? [];
   return (
     <>
+      {pins.map((p) => <span key={p.list} className="badge pin" title={pinText(p)}>📌 {p.list}</span>)}
       {item.conflicts.length ? <span className="badge conflict" title={`Conflicted: ${item.conflicts.join(", ")}`}>⚠ {item.conflicts.join(", ")}</span> : null}
       {item.unmerged ? <span className="badge unmerged" title="Some changes are not merged into this checkout yet">⎇ unmerged</span> : null}
     </>
   );
 }
 
-function Overview({ meta, items, mode, scope, onSaved, setNotice }: {
-  meta: Meta; items: Item[]; mode: "board" | "list"; scope: Scope; onSaved: () => void; setNotice: (s: string | null) => void;
+function Overview({ meta, items, mode, scope, f, setF, pins, onSaved, setNotice }: {
+  meta: Meta; items: Item[]; mode: "board" | "list"; scope: Scope; f: Filters; setF: (f: Filters) => void;
+  pins: { byId: Map<string, Pin[]>; lists: string[] }; onSaved: () => void; setNotice: (s: string | null) => void;
 }) {
-  const [stored, setF] = useStored<Filters>("filters", NO_FILTERS);
-  const f = { ...NO_FILTERS, ...stored }; // settings saved by an older page lack the newer filters
-  const shown = useMemo(() => applyFilters(items, f, meta), [items, JSON.stringify(f), meta]);
+  const shown = useMemo(() => applyFilters(items, f, meta, pins.byId), [items, JSON.stringify(f), meta, pins]);
   return (
     <>
-      <FilterBar meta={meta} items={items} f={f} set={setF} />
+      <FilterBar meta={meta} items={items} lists={pins.lists} f={f} set={setF} />
       {scope === "branch" ? <p className="hint">Showing only what is in this checkout ({meta.branch}). Switch to Live to include other worktrees and unmerged branches.</p> : null}
       {mode === "board"
         ? <Board meta={meta} items={shown} column={(s) => statusMatches(f, s, meta)} onSaved={onSaved} setNotice={setNotice} />
@@ -730,6 +777,7 @@ function TicketPage({ id, scope, meta, bump, onSaved }: {
   return (
     <div className="page ticket">
       <div className="crumbs"><a href="#/">Board</a> / <span className="id">{t.id}</span> <span className="rev" title="Every change is checked against this">rev {t.rev}</span></div>
+      <Pinned id={t.id} />
       {stale ? <div className="notice">{stale} Your edit is kept. <button onClick={() => { setTitle(null); setDesc(null); load(); }}>Discard my edit and reload</button></div> : null}
       {msg ? <div className="notice error" role="alert">{msg} <button onClick={() => setMsg(null)}>Dismiss</button></div> : null}
 

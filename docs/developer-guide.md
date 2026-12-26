@@ -43,13 +43,14 @@ src/
   view.ts                 The rendered view in .tickets/.view/, in every worktree
   snapshot.ts             In-memory SQLite snapshot for query and report
   report.ts               Report templates (built-in and the project's): parameters, sections, run → JSON + Markdown
+  pins.ts                 Pins: the append-only pins file next to the live index; read (fold), write, lists
   reports/                The built-in report templates (<name>.sql + <name>.md), embedded in the binary
   serve.ts                tkt serve: HTTP API, server-sent events, security checks
   web-assets.ts           Embeds web/dist/* in the binary
   skill.ts                Embeds the Claude Code skill; install (init), update and retire v1 commands (migrate)
   markdown.ts, schema.ts  v1 ticket parser, kept only for tkt migrate
   commands/               One file per command (init, new, list, show+log+query, update+comment+claim+release,
-                          changes, sync, report, config, schema, migrate)
+                          changes, sync, report, pins (pin+unpin+pins), config, schema, migrate)
   ledger/
     ledger.ts             Ledger: live store, scan, fold cache, append, conditions, feed, branches
     event.ts              Event file format, ids, shards, validation
@@ -135,6 +136,10 @@ See `ledger-design.md` for why it is built this way, and the alternatives that w
 - **Errors.** `guard()` turns ledger errors into `TktError` with exit codes 3 (conflict, with `changes`), 5 (busy) or 1.
 - **Shapes.** `Ticket`, `ListItem`, `WriteResult`, `LogEntry` and `ChangeRow` are the contract's JSON shapes (factory contract §5.3). Changing them is a contract change (§11).
 
+### Pins (`pins.ts`)
+
+Pins are working memory, not ticket state, so they are not in the ledger: pinning must not bump a ticket's rev (that would fail other agents' `--if-rev` writes), add event files or need a commit. They are one append-only JSONL file next to the live index, `<git-common-dir>/tkt/<ledger>.pins.jsonl` (`pinsPath()`): shared by the worktrees of a clone, untouched by `sync --rebuild`, which only empties the database. Each line is `{at, actor, op: pin|unpin, list, id, note?}`; `readPins()` folds them, the last line per (list, ticket) winning, a re-pin keeping the first `pinned_at` and `pinned_by` and changing the note only when it has one. A command appends all its lines in one `appendFileSync`, so concurrent writers never interleave and need no lock. `pinLists()` joins the pins with the list items of a scope (the shape of `tkt pins --json` and `GET api/pins`); the snapshot gets a `pins` table. The server's event stream sends `event: pins` when the file's size or mtime changes.
+
 ## 6. Rendered view and hooks (`view.ts`, `commands/init.ts`)
 
 After every change the process notices (`onChange`), `renderTickets()` rewrites `.tickets/.view/<id>.md` in **every** worktree, each with its own "not merged here" section. It then compares revs and renders again anything that moved meanwhile (up to five rounds), so a concurrent writer cannot leave a stale file behind. Writes are atomic and skipped when only `rendered_at` would change. A failure never fails the command; it prints a warning that suggests `tkt sync`.
@@ -143,16 +148,16 @@ The git hooks installed by `tkt init` run `tkt sync --quiet`, which scans and re
 
 ## 7. Query and reports (`snapshot.ts`, `report.ts`)
 
-`query` and `report` build an in-memory SQLite database from `Tickets.history()` on every run (tables `tickets`, `comments`, `events`, and `statuses` from the config; DDL in `SNAPSHOT_DDL`), opened `query_only`. Lists become comma-joined text. `tkt schema` prints the DDL and the config's valid values for agents.
+`query` and `report` build an in-memory SQLite database from `Tickets.history()` on every run (tables `tickets`, `comments`, `events`, and `statuses` from the config, `pins`; DDL in `SNAPSHOT_DDL`), opened `query_only`. Lists become comma-joined text. `tkt schema` prints the DDL and the config's valid values for agents.
 
 A report template is `<name>.sql` (`-- @param:` lines, then queries introduced by `-- @section: name`) and `<name>.md` (placeholders `{{name}}`). The built-in ones are `src/reports/`, imported `with { type: "text" }` by `report.ts`; a project's `.tickets/templates/<name>.*` adds one or replaces the built-in of that name, unless both files are byte-identical to a template an earlier installer copied into projects (`SHIPPED_BEFORE`, sha256), which counts as untouched. `run()` checks parameters, fills `{{var}}` (quote-escaped in SQL), runs each section and returns one `Report`: `sections` (rows), `params` (values used), `layout` (the Markdown file as text blocks and section blocks) and `markdown`. `tkt report` prints the Markdown, or the whole `Report` with `--json`; `GET api/reports/<name>` returns the same object, and the web page draws `layout` with real tables. Write templates so that every section works with the defaults, and keep SQL placeholders inside `'...'`.
 
 ## 8. The server and the web UI (`serve.ts`, `web/`)
 
-- **Routing** ignores any proxy prefix: the last `/api/meta|events|tickets|reports…` in the path is an API route; otherwise the last path segment names an embedded asset, and a path ending in `/` is the page.
+- **Routing** ignores any proxy prefix: the last `/api/meta|events|tickets|reports|pins…` in the path is an API route; otherwise the last path segment names an embedded asset, and a path ending in `/` is the page.
 - **Security** (spec §6.2): bound to 127.0.0.1; `Host` allowlist (DNS rebinding); `Origin` check on writes; writes must be `application/json` (415 otherwise), which forces a CORS preflight that is never answered; 1 MiB body limit; strict CSP whose `script-src` includes the sha256 of the page's one inline script, computed at startup.
 - **Errors → HTTP:** `TktError` code 3 → 409 `{error, changes}`; 5 → 503 with `Retry-After: 1`; "not found" → 404; anything else → 400.
-- **Events:** each SSE client polls the feed every 250 ms without scanning; one shared timer runs a ledger scan every second while any client is connected, so changes from other processes and worktrees appear within about a second. Heartbeat every 5 s (Bun closes idle connections after 10 s).
+- **Events:** each SSE client polls the feed every 250 ms without scanning; one shared timer runs a ledger scan every second while any client is connected, so changes from other processes and worktrees appear within about a second. Heartbeat every 5 s (Bun closes idle connections after 10 s). Each poll also stats the pins file and sends `event: pins` when it changed; the page then refetches `api/pins`.
 - **Themes** (`web/style.css`): every colour is a variable defined once as `light-dark(light, dark)`, and `color-scheme` chooses: `light dark` by default (the system's setting), fixed by `data-theme` on `<html>`, which the server sets for `--theme`/`TKT_THEME` `light` or `dark`. The CSP hashes only the inline script, so this needs no CSP change. Bun's CSS build compiles `light-dark()` for older browsers. Add new colours as variables; take dark values from minirex's palette.
 - **The UI** (`web/app.tsx`) is one React file with hash routing and relative URLs. Ticket text is only ever rendered as text. List refreshes are coalesced (never more than one in flight, cannot be starved by a stream of events), and only the newest response is applied.
 - **Build:** `scripts/build-web.ts` runs `Bun.build` on `web/index.html` into `web/dist/index.{html,js,css}` plus `icon.svg`; `src/web-assets.ts` imports them `with { type: "file" }`, which embeds them in the compiled binary. `bunfig.toml` preloads the build script for `bun test`, so it rebuilds `web/dist` when a source is newer. Do not use Bun's HTML-import routes or pass the HTML to `--compile`: both produce absolute asset URLs that break behind a path prefix (spec §6.5).

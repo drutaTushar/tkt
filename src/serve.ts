@@ -1,9 +1,10 @@
-import { readFileSync } from "fs";
+import { readFileSync, statSync } from "fs";
 import { buildTicket } from "./commands/new";
 import { EXIT, TktError } from "./errors";
 import { parseFlags } from "./flags";
 import type { Conditions } from "./ledger/ledger";
 import { warn } from "./out";
+import { pinLists, pinsPath } from "./pins";
 import { catalog, run } from "./report";
 import { CONTRACT, SCALAR_FIELDS, SET_FIELDS, Tickets, VERSION, fieldOf, type Change, type ListItem } from "./tickets";
 import { ASSETS } from "./web-assets";
@@ -15,7 +16,7 @@ import { ASSETS } from "./web-assets";
 // Origin checks (cross-site requests), a body limit, and a strict CSP.
 //
 // Routing ignores any path prefix a proxy adds (even one containing "/api/"):
-// the last "/api/meta|events|tickets|reports…" is an API route, embedded assets are
+// the last "/api/meta|events|tickets|reports|pins…" is an API route, embedded assets are
 // matched by file name, and a path ending in "/" is the page.
 //
 // Theme: --theme, else TKT_THEME, else auto (follow the system). A fixed theme
@@ -25,7 +26,7 @@ import { ASSETS } from "./web-assets";
 
 const MAX_BODY = 1 << 20;
 const THEMES = ["auto", "light", "dark"];
-const API_ROUTE = /^.*\/api\/((?:meta|events|tickets|reports)(?:\/.*)?)$/;
+const API_ROUTE = /^.*\/api\/((?:meta|events|tickets|reports|pins)(?:\/.*)?)$/;
 
 export async function cmdServe(args: string[]) {
   const flags = parseFlags(args, ["port", "allow-host", "actor-header", "theme"]);
@@ -134,6 +135,7 @@ class App {
 
     if (parts[0] === "meta" && parts.length === 1 && method === "GET") return json(this.meta(actor));
     if (parts[0] === "events" && parts.length === 1 && method === "GET") return this.events(req, url);
+    if (parts[0] === "pins" && method === "GET" && parts.length === 1) return json(pinLists(t, scope));
     if (parts[0] === "reports" && method === "GET" && parts.length <= 2) {
       if (parts.length === 1) return json(catalog(t));
       const values = Object.fromEntries([...url.searchParams].filter(([k]) => k !== "scope"));
@@ -226,7 +228,12 @@ class App {
         const send = (s: string) => {
           try { controller.enqueue(enc.encode(s)); } catch { stop(); }
         };
+        const pinsFile = pinsPath(t);
+        const pinsSig = () => { try { const s = statSync(pinsFile); return `${s.size}:${s.mtimeMs}`; } catch { return ""; } };
+        let pins = pinsSig();
         const poll = () => {
+          const p = pinsSig();
+          if (p !== pins) { pins = p; send("event: pins\ndata: {}\n\n"); }
           try {
             for (let more = true; more;) {
               const page = t.ledger.changes(cursor, 500, undefined, false, false); // the shared scanner scans

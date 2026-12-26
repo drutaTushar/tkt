@@ -257,9 +257,8 @@ describe("query, report, schema, validate", () => {
     const x = await ok(r, ["report", "--template", "activity"]);
     expect(x).toMatchObject({ template: "activity", source: "built-in", title: "test — Activity by day", scope: "live" });
     expect(x.params.map((p: any) => [p.name, p.value])).toEqual([["by", "day"], ["last", "14"]]);
-    const d = new Date();
-    const p2 = (n: number) => String(n).padStart(2, "0");
-    const today = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${"SunMonTueWedThuFriSat".slice(3 * d.getDay(), 3 * d.getDay() + 3)}`;
+    // Today as tkt sees it: its local time zone, which bun test (UTC) does not share.
+    const [{ today }] = await ok(r, ["query", "SELECT date('now', 'localtime') || ' ' || substr('SunMonTueWedThuFriSat', 1 + 3 * strftime('%w', 'now', 'localtime'), 3) AS today"]);
     expect(x.sections.per_period).toHaveLength(14);
     expect(x.sections.per_period[0]).toMatchObject({ day: today, opened: 2, closed: 1, comments: 1, tickets: 2, moved_to: "in-progress 1, closed 1" });
     expect(x.sections.per_period[0].actors.split(", ").sort()).toEqual(["alice", "bob", "carol"]);
@@ -346,6 +345,81 @@ describe("query, report, schema, validate", () => {
     expect(l.err).toContain("tkt migrate");
     expect((await tkt(r, ["config", "validate"])).err).toContain("tkt migrate");
   });
+});
+
+describe("pins", () => {
+  test("pin, pins: the actor's list by default, notes, order, the snapshot table; the ticket itself is untouched", async () => {
+    const r = project();
+    const [a, b, c] = [await newTicket(r), await newTicket(r), await newTicket(r)];
+    expect((await tkt(r, ["pins"])).out).toContain("Nothing is pinned.");
+    expect(await ok(r, ["pin", a, "--note", "after the refactor"])).toEqual({ list: "tester", pinned: [a], unchanged: [] });
+    expect(await ok(r, ["pin", a, b])).toEqual({ list: "tester", pinned: [b], unchanged: [a] }); // already pinned: nothing written
+    expect(await ok(r, ["pin", a, "--note", "now"])).toEqual({ list: "tester", pinned: [a], unchanged: [] }); // only the note changes
+    await ok(r, ["pin", c, "--to", "Payments"], { actor: "bob" });
+    await ok(r, ["update", b, "--status", "closed"]);
+
+    const lists = await ok(r, ["pins"]);
+    expect(lists.map((l: any) => l.list)).toEqual(["payments", "tester"]); // most recently changed first
+    expect(lists[0]).toMatchObject({ list: "payments", tickets: [{ id: c, note: "", pinned_by: "bob", done: false, ticket: { id: c, fields: { status: "open" } } }] });
+    const mine = lists[1].tickets;
+    expect(mine.map((p: any) => [p.id, p.done, p.note])).toEqual([[a, false, "now"], [b, true, ""]]); // not done first
+    expect(mine[0].pinned_at <= mine[1].pinned_at).toBe(true); // a new note keeps the time it was pinned
+    const text = (await tkt(r, ["pins", "tester"])).out;
+    expect(text).toContain("tester: 2 pinned, 1 not done");
+    expect(text).toMatch(/pinned \d{4}-\d\d-\d\d \d\d:\d\d by tester: now/);
+    expect(await tkt(r, ["pins", "nope"])).toMatchObject({ code: 0, out: "Nothing is pinned to nope. Pin lists: payments, tester.\n" });
+    expect(await ok(r, ["pins", "nope"])).toEqual([]);
+
+    expect(await ok(r, ["query", "SELECT p.list, p.ticket_id, p.note, p.pinned_by, t.status FROM pins p JOIN tickets t ON t.id = p.ticket_id ORDER BY p.list, t.status"]))
+      .toEqual([
+        { list: "payments", ticket_id: c, note: "", pinned_by: "bob", status: "open" },
+        { list: "tester", ticket_id: b, note: "", pinned_by: "tester", status: "closed" },
+        { list: "tester", ticket_id: a, note: "now", pinned_by: "tester", status: "open" },
+      ]);
+    // Pins are not ticket changes: no rev, no event file, nothing to commit.
+    expect((await ok(r, ["show", a])).rev).toBe(1);
+    expect(await ok(r, ["log", a])).toHaveLength(1);
+    expect(readFileSync(join(r, ".git", "tkt", "_tickets.pins.jsonl"), "utf8").trim().split("\n")).toHaveLength(4);
+
+    for (const [args, error] of [
+      [["pin", "20261208-00000000"], "Ticket 20261208-00000000 not found."],
+      [["pin", a, "--to", "my list"], 'Pin list name "my list" may only have'],
+      [["pin"], "Usage: tkt pin <ID>..."],
+      [["unpin"], "Usage: tkt unpin <ID>..."],
+      [["unpin", "../x"], 'Invalid ticket id "../x"'],
+    ] as const) {
+      const x = await tkt(r, [...args]);
+      expect(x.code).toBe(1);
+      expect(x.err).toContain(error);
+    }
+  });
+
+  test("unpin from every list, --from one, --done; worktrees share pins; concurrent pins all land; sync --rebuild keeps them", async () => {
+    const r = project();
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++) ids.push(await newTicket(r));
+    commitAll(r, "tickets");
+    const wt = worktree(r, "agent-1");
+    await ok(wt, ["pin", ids[0]!, "--to", "a"]);
+    await ok(r, ["pin", ids[0]!, "--to", "b"]);
+    expect((await ok(r, ["pins", "a"]))[0].tickets.map((p: any) => p.id)).toEqual([ids[0]]); // pinned in a worktree, seen here
+    await Promise.all(ids.slice(1).map((id) => ok(r, ["pin", id, "--to", "c"])));
+    expect((await ok(wt, ["pins", "c"]))[0].tickets).toHaveLength(7);
+    await ok(r, ["sync", "--rebuild"]);
+    expect((await ok(r, ["pins"])).map((l: any) => l.list).sort()).toEqual(["a", "b", "c"]);
+
+    expect(await ok(r, ["unpin", ids[0]!, "--from", "a"])).toEqual({ unpinned: [{ list: "a", id: ids[0] }], not_pinned: [] });
+    await ok(r, ["pin", ids[0]!, "--to", "c"]);
+    expect(await ok(r, ["unpin", ids[0]!])).toEqual({ unpinned: [{ list: "b", id: ids[0] }, { list: "c", id: ids[0] }], not_pinned: [] });
+    expect(await ok(r, ["unpin", ids[0]!])).toEqual({ unpinned: [], not_pinned: [ids[0]] });
+    expect((await tkt(r, ["unpin", ids[0]!])).out).toBe(`${ids[0]} was not pinned\n`);
+
+    await ok(r, ["update", ids[1]!, "--status", "closed"]);
+    await ok(r, ["update", ids[2]!, "--status", "wontfix"]);
+    expect((await tkt(r, ["unpin", "--done", "--from", "a"])).out).toBe("No pinned ticket is done in a.\n");
+    expect((await ok(r, ["unpin", "--done"])).unpinned.map((p: any) => p.id).sort()).toEqual([ids[1], ids[2]].sort());
+    expect((await ok(r, ["pins"])).map((l: any) => [l.list, l.tickets.length])).toEqual([["c", 5]]);
+  }, 30_000);
 });
 
 describe("change feed", () => {

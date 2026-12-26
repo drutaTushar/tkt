@@ -31,6 +31,8 @@ Tickets live in `.tickets/` as an event record: every action on a ticket (filing
 | What changed since I looked | `./bin/tkt changes --since <cursor>` |
 | Activity by day / week | `./bin/tkt report --template activity` (`--by week --last 8`; `--json` for the rows) |
 | Other reports | `./bin/tkt report --list`; `--template summary` (also `weekly`; `component --component Auth`) |
+| Pin a ticket to come back to (only when the user asks) | `./bin/tkt pin <ID> --note "why"` (`--to <list>`; default list: your actor) |
+| What's pinned / unpin | `./bin/tkt pins` / `./bin/tkt unpin <ID>` (`--done`: the done ones) |
 | Validate | `./bin/tkt config validate` |
 | Web interface | `./bin/tkt serve` (127.0.0.1 only; prints its URL) |
 
@@ -65,7 +67,7 @@ git commit -m "ticket: close <ID>"
 The built-in reports (`activity`, `summary`, `weekly`, `component`) are `src/reports/<name>.sql` + `.md`, embedded in the binary; the web interface's Reports page shows the same reports. A project adds its own, or replaces a built-in one, in `.tickets/templates/`. The SQL file declares parameters (`-- @param: by = day | week`) and named result sets (`-- @section: name`); the MD file places them with `{{name}}`. Built-in variables: `{{date}}`, `{{project.name}}`, `{{project.repo}}`; every parameter and `--flag value` is `{{flag}}` in both files.
 
 ### The index is a cache
-The event files are the record. tkt keeps a disposable index in `.git/tkt/` (never committed) in sync automatically; it notices commits, checkouts, pulls, other worktrees and deleted files. `./bin/tkt sync` forces a refresh; `./bin/tkt sync --rebuild` recreates it.
+The event files are the record. tkt keeps a disposable index in `.git/tkt/` (never committed) in sync automatically; it notices commits, checkouts, pulls, other worktrees and deleted files. `./bin/tkt sync` forces a refresh; `./bin/tkt sync --rebuild` recreates it. Pins are kept next to it (`.git/tkt/_tickets.pins.jsonl`): not committed, kept by `sync --rebuild`, lost if `.git/tkt/` is deleted.
 
 ### Build the binary
 ```bash

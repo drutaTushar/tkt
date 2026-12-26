@@ -34,9 +34,9 @@ The installer copies `bin/tkt` into your project (and adds it to `.gitignore`), 
 - creates `.tickets/config.yml` (if missing) and `.tickets/templates/` (for your own reports, §10);
 - adds `.view/`, `.live/` and `*.tmp` to `.tickets/.gitignore`;
 - installs three git hooks (`post-checkout`, `post-merge`, `post-rewrite`) that run `tkt sync --quiet`, so the rendered view follows branch switches and pulls. It never overwrites hooks it did not write; if you already have hooks or use `core.hooksPath`, it prints the line to add yourself;
-- installs the Claude Code skill in `.claude/skills/tkt/` (§11). If you have changed your copy, `init` leaves it alone.
+- installs the Claude Code skill in `.claude/skills/tkt/` (§12). If you have changed your copy, `init` leaves it alone.
 
-Then edit `.tickets/config.yml` for your project (§12) and commit it together with `.claude/skills/tkt/`. Every value written to a ticket is checked against it, so `auth`, `Auth` and `auth-module` cannot drift apart.
+Then edit `.tickets/config.yml` for your project (§13) and commit it together with `.claude/skills/tkt/`. Every value written to a ticket is checked against it, so `auth`, `Auth` and `auth-module` cannot drift apart.
 
 ## 3. File tickets
 
@@ -59,7 +59,7 @@ jq -n --arg d "$DESCRIPTION" '{title: "Login fails", component: "Auth", labels: 
 
 **In the browser:** `tkt serve` (§9), then **New ticket**.
 
-**In Claude Code:** ask ("file a bug for this"). With the tkt skill (§11), Claude gathers the details from the conversation, asks only for what it cannot infer, and files the ticket.
+**In Claude Code:** ask ("file a bug for this"). With the tkt skill (§12), Claude gathers the details from the conversation, asks only for what it cannot infer, and files the ticket.
 
 New ticket ids look like `20261208-fb196e04`: the date and 8 random hex digits.
 
@@ -104,7 +104,7 @@ Prefer `--add-label` / `--remove-label`: `--labels` sets the whole list as *you*
 ./bin/tkt claim <ID> --from bob   # takes over bob's claim, only if bob still holds it
 ```
 
-Claiming the same ticket twice is harmless. Which statuses can be claimed, and where claims move them, is set in `workflow` (§12).
+Claiming the same ticket twice is harmless. Which statuses can be claimed, and where claims move them, is set in `workflow` (§13).
 
 ## 6. Branches, worktrees and the live view
 
@@ -193,6 +193,7 @@ Open the printed URL. You get:
 - a **ticket page** where you can edit fields, labels, dependencies and the description, resolve conflicts ("Use this value"), read the full history and comment;
 - a **New ticket** form;
 - a **Go to ticket** box in the top bar, on every page: type words of a title or part of an id, then pick a ticket with the arrow keys and Enter, or click it. `/` puts the cursor there;
+- **pins** (§11): a 📌 badge on every pinned ticket, a **Pinned** filter on the board and list, and in the top bar the number of pinned tickets not done yet (click it to list them);
 - a **Live / Branch** switch (§6), and live updates as anyone changes tickets.
 
 Every edit is conditional on the rev the page showed. If someone changed the ticket meanwhile, nothing is saved, and the page says who changed what and reloads.
@@ -265,19 +266,39 @@ _{{date}}_
 
 Then `./bin/tkt report --template mytpl --component Auth`. A parameter without a default (`component`) must be given; `days = 30` is a default, and because it is a number the value must be a whole number; `by = day | week` lists the choices, the first being the default. Built-in variables: `{{date}}`, `{{project.name}}`, `{{project.repo}}`. Every `--flag value` you pass is available as `{{flag}}` in both files; declared parameters are checked and get their defaults, and the web page shows a control for each (a choice list for choices, and for parameters named after a field such as `component`, its configured values). In SQL, single quotes in values are escaped, so put placeholders inside `'...'`. A section placeholder on a line of its own becomes a table on the web page; the first `# ` line is the report's title.
 
-## 11. Claude Code
+## 11. Pins
+
+While you work on one thing, others come up: an agent finds a bug and files it, you notice odd behaviour, a ticket turns out to matter later. **Pin** the ones you don't want to lose track of, and ask for them when the current task is done.
+
+```bash
+./bin/tkt pin <ID> --note "check after the auth refactor"   # to your list
+./bin/tkt pin <ID> <ID> --to payments                       # to a named list
+./bin/tkt pins                                              # every list, the most recently changed first
+./bin/tkt pins payments                                     # one list
+./bin/tkt unpin <ID>                                        # from every list (--from payments: from one)
+./bin/tkt unpin --done                                      # unpin the pinned tickets that are now done
+```
+
+**In Claude Code** you don't need the commands. Say "pin that", or "pin it under payments, I want to check it after the release"; later, in the same session or a new one, ask "what's pinned?". The skill pins only when you ask, puts your reason in the note, and answers "what's pinned?" with what is still open and what is done.
+
+- **Lists.** Without `--to`, a pin goes to the list named after the actor (`TKT_ACTOR`, else `$USER`): your list, or a session's own if each session runs with its own `TKT_ACTOR`. Name a list with `--to` for a topic. `tkt pins` shows every list, the most recently changed first; in each, the tickets not done come first, then the latest pinned.
+- **Done tickets stay** (marked done) until you unpin them, so you can see how things ended. Pinning a pinned ticket again only changes its note.
+- **In the web interface** each pinned ticket has a 📌 badge with its list (hover for the note; the ticket page shows it), the board and list have a **Pinned** filter, and the top bar shows how many pinned tickets are not done yet: click it to list them. It updates as soon as an agent pins something. The web interface shows pins; pinning and unpinning go through tkt or the agent.
+- **Where they live.** Pins are working memory, not ticket state: they don't change the ticket, its `rev` or its history, and there is nothing to commit. They are kept in `.git/tkt/_tickets.pins.jsonl`, so every worktree of the clone sees the same pins, and `tkt sync --rebuild` keeps them. Other machines and clones don't see them, and deleting `.git/tkt/` (or the clone) loses them. In SQL they are the `pins` table (`tkt schema`).
+
+## 12. Claude Code
 
 `tkt init` installs a Claude Code **skill** in `.claude/skills/tkt/` (`SKILL.md`, plus `reference.md` with every flag, the JSON shapes and the config keys). Commit it: everyone who works in the repository, and every agent's worktree, then gets it. Claude loads it whenever tickets come up, or when you type `/tkt`.
 
 The skill teaches Claude **the tool**: the commands, conditional writes and exit codes, the live view and branches, committing, and the gotchas and limits (never edit `.tickets/` by hand, `--labels` replaces the whole list, every change bumps `rev`, no lock across machines, and so on). It deliberately does **not** define a workflow: when to claim, what each status means, who works on what and when to commit are up to you. Put those rules in your project's `CLAUDE.md`, or in the instructions your agent factory gives each agent (see the instruction card in [`factory-contract.md`](factory-contract.md) §13). Without such rules, the skill tells Claude to change tickets only when asked, and to ask before committing.
 
-Typical requests: "what's open and critical?", "file a bug for this", "close 20261208-fb196e04", "what happened on the auth ticket?", "weekly report".
+Typical requests: "what's open and critical?", "file a bug for this", "close 20261208-fb196e04", "what happened on the auth ticket?", "weekly report", "pin that", "what's pinned?".
 
 **Keeping it current.** The skill is built into the binary. After upgrading tkt, run `tkt migrate`: it replaces the skill files with the new version's (review with `git diff .claude/skills/tkt`). If you customise the skill, `init` keeps your copy, but `migrate` replaces it, so keep project-specific rules in `CLAUDE.md` instead.
 
 **Permissions.** The skill does not grant tool permissions, so Claude Code may ask before each `tkt` command. To allow them, add a rule such as `Bash(./bin/tkt:*)` to your Claude Code permission settings.
 
-## 12. Config reference
+## 13. Config reference
 
 `.tickets/config.yml`:
 
@@ -320,7 +341,7 @@ It checks the config itself, every event file, and the current value of every ti
 
 `./bin/tkt config get components` prints one config value; `./bin/tkt config dump` prints it all as JSON.
 
-## 13. How tickets are stored
+## 14. How tickets are stored
 
 ```
 .tickets/
@@ -345,9 +366,9 @@ parents: [20261208T165301.120Z-alice-1f2e3d4c]
 Reproduced on Chrome Android too.
 ```
 
-The current state of a ticket is computed from its events. A small index (`<git dir>/tkt/`, never committed) makes that fast and provides the write lock and the change feed. It is disposable: tkt keeps it in sync automatically, and `tkt sync --rebuild` recreates it.
+The current state of a ticket is computed from its events. A small index (`<git dir>/tkt/`, never committed) makes that fast and provides the write lock and the change feed. It is disposable: tkt keeps it in sync automatically, and `tkt sync --rebuild` recreates it. The pins (§11) are kept next to it, in `_tickets.pins.jsonl`: `sync --rebuild` leaves them alone, but deleting the directory loses them.
 
-## 14. Upgrading tkt (and from tkt v1)
+## 15. Upgrading tkt (and from tkt v1)
 
 After replacing the binary with a newer tkt, run `tkt migrate`. It is idempotent and does whatever this version needs:
 - converts tkt v1 ticket files, if any (below);

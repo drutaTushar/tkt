@@ -42,6 +42,7 @@ Workflow: claimable ${v(wf.claimable)} → claim sets ${wf.claimed}; release set
 - \`events\` holds every change, oldest first per ticket: sets/adds/removes are JSON.
 - Comments are events too; \`comments\` lists the ones with a body.
 - \`statuses\` is the config's list in order; done = 1 for workflow.done.
+- \`pins\` holds the pinned tickets of every list (\`tkt pins\`): join \`pins.ticket_id\` to \`tickets.id\`.
 - \`at\` is UTC: \`date(at, 'localtime')\` gives the local day, \`json_extract(sets, '$.status')\`
   the status an event set.
 - For programs, prefer \`--json\` on list/show/log/changes: those shapes are

@@ -28,7 +28,7 @@ bash build-installer.sh    # tkt-installer.zip
 
 ## Docs
 
-- [User guide](docs/user-guide.md): install, daily use, concurrency, git workflow, web interface, reports, config
+- [User guide](docs/user-guide.md): install, daily use, concurrency, git workflow, web interface, reports, pins, config
 - [Limitations](docs/limitations.md): everything tkt does not do, and what to do instead
 - [Factory contract](docs/factory-contract.md): the rules and guarantees for running many agents on tkt
 - [Developer guide](docs/developer-guide.md): architecture and how to change tkt
