@@ -33,6 +33,10 @@ Tickets live in `.tickets/` as an event record: every action on a ticket (filing
 | Other reports | `./bin/tkt report --list`; `--template summary` (also `weekly`; `component --component Auth`) |
 | Pin a ticket to come back to (only when the user asks) | `./bin/tkt pin <ID> --note "why"` (`--to <list>`; default list: your actor) |
 | What's pinned / unpin | `./bin/tkt pins` / `./bin/tkt unpin <ID>` (`--done`: the done ones) |
+| Workstreams: where a story stands | `./bin/tkt ws` / `./bin/tkt ws <name>` (`--section phases.p3`, `--log --since <time>`) |
+| Journal headlines / whole entries | `./bin/tkt journal <name> --last 10` / `./bin/tkt journal <name> 14..17` (`--kind`, `--grep`, `--since`) |
+| Record a step (entry + state patch + tickets, atomic) | `./bin/tkt record <name> --stdin` with `{"entry": {...}, "state": {...}, "tickets": {"add": [...]}}` |
+| Shapes (optional standards) | `./bin/tkt ws --shapes` / `./bin/tkt ws --shape feature`; the repo's own in `.tickets/shapes/` |
 | Validate | `./bin/tkt config validate` |
 | Web interface | `./bin/tkt serve` (127.0.0.1 only; prints its URL) |
 

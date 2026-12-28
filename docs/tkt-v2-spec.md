@@ -85,6 +85,7 @@ The v1 commands keep their names and flags. Changes are in **bold**.
 | `config …`, `schema` | As v1. `schema` documents the JSON shapes as well. |
 | `sync` | Refresh the index and re-render the view. **`--rebuild`** drops the live store and rebuilds it (new feed epoch). |
 | **`serve`** | Web interface (§6). |
+| **`ws`, `journal`, `record`, `mcp`** | Workstreams and journals: a story's state, ticket set and journal, in a second ledger at `.tickets/ws/`. Design and behaviour: `docs/workstreams-design.md`. `new … --ws NAME` adds the new ticket to a workstream. |
 | **`migrate`** | v1 → v2 (§8). Also replaces the skill with this version's, removes the v1 `/tkt` and `/bug` commands, and installs the hooks. |
 | **`version`** | `--json`: `{"tkt": "2.x.y", "contract": 1, "store": <schema>}`. |
 
@@ -194,7 +195,7 @@ All routing is in the URL hash (`#/…`), so the server never needs to know the 
 - **Tab title:** `tkt - <project.name>`, set by the server in the page it serves, so several open boards can be told apart.
 - **Top bar:**
   - Project name and a scope toggle: **Live** | **Branch: `<branch>`**.
-  - **Go to ticket**, on every page: tickets whose id or title contains every word typed drop down under it (not done first, then the most recently changed); arrow keys and Enter, or a click, open one. `/` focuses it.
+  - **Go to ticket**, on every page: workstreams whose name or title contains every word typed, then such tickets, drop down under it (tickets not done first, then the most recently changed); arrow keys and Enter, or a click, open one. `/` focuses it.
   - Who you are (actor), the connection state (live / reconnecting), the number of uncommitted ticket changes in the server's worktree, and **New ticket**.
   - **📌 N pinned**, when pinned tickets are not done yet: N counts them, and a click opens the list filtered to them (Pinned: any list, Status: not done).
   - The scope, filters, sort order and collapsed columns are remembered in the browser (`localStorage`).
@@ -210,8 +211,17 @@ All routing is in the URL hash (`#/…`), so the server never needs to know the 
   - A report menu (`tkt report --list`) and a control per declared parameter: a select for choices, and for parameters named after a field (`component`, `severity`, `priority`, `type`, `status`, `environment`, `label`, `assignee`), the configured values; a number or text box otherwise. Values are remembered per report; **Defaults** forgets them. A parameter without a default must be chosen before the report runs.
   - The report's Markdown layout drawn as headings, paragraphs and real tables. Ticket ids, and the title in the same row, link to the ticket. A column of numbers gets bars scaled to its largest value; zeros are muted.
   - It reloads on change events, honours the Live/Branch switch, and **Copy Markdown** copies the same text `tkt report` prints. A line under it gives the equivalent `tkt report … --json` command.
+- **Workstreams `#/ws`:** a card per workstream (name, status, title, summary, tickets' progress bar, the latest journal headline, entries, last change); done and dropped ones folded below.
+- **Workstream `#/ws/<name>`** (`#/ws/<name>/<n>` opens entry n):
+  - Title, status, summary, rev and shape; conflicts, shape problems and size warnings as notices.
+  - The ticket set as a table with live status, and a progress bar.
+  - Each top-level key of the state as a section, drawn by the form of its value, whatever the shape: objects as labelled rows, arrays of flat objects as tables, short lists inline. Every ticket id in any string is a chip with the ticket's live status; an object listing several tickets shows "n of m done". Conflicted leaves are marked.
+  - Sections changed since your last visit (kept per workstream in `localStorage`) are highlighted.
+  - The state's history (`?log=1`), loaded when opened.
+  - The journal, newest first: headlines that open into the whole entry, filtered by words, kind and dates.
+  - Read-only: no buttons write anything.
 - **Ticket `#/t/<id>`:**
-  - The ticket's pins, with their notes, under the breadcrumb.
+  - The ticket's pins, with their notes, under the breadcrumb, and the workstreams it belongs to and the journal entries that mention it.
   - Editable title.
   - A grid of field selects (enums from the config; assignee from `team`).
   - Label chips (add/remove become set operations).
@@ -226,11 +236,11 @@ All routing is in the URL hash (`#/…`), so the server never needs to know the 
   - If you are editing the title or description when the ticket changes, it is not reloaded under you: a notice ("This ticket was just changed by agent3") offers "Discard my edit and reload". Saving anyway is still conditional on the rev you loaded, so it fails with what changed rather than overwriting.
   - After any failed write the page shows the reason (who changed what, or "busy") and reloads the latest state.
 
-There are no claim or release buttons. The web scope is view, new, update and comment (decided); claims are a factory primitive. Pins are shown but not changed: pinning is done by the agent the user asks, or `tkt pin`.
+There are no claim or release buttons. The web scope is view, new, update and comment (decided); claims are a factory primitive. Pins and workstreams are shown but not changed: the agent the user asks changes them, or `tkt pin` and `tkt record`.
 
 ### 6.4 HTTP API
 
-All paths are relative (`api/…`), so the UI works under any proxy prefix. The server routes on the last `/api/meta|events|tickets|reports|pins…` in the path, so even a prefix that contains `/api/` works.
+All paths are relative (`api/…`), so the UI works under any proxy prefix. The server routes on the last `/api/meta|events|tickets|reports|pins|ws|journal|mcp…` in the path, so even a prefix that contains `/api/` works.
 
 | Method | Path | Input | Output |
 |---|---|---|---|
@@ -243,6 +253,11 @@ All paths are relative (`api/…`), so the UI works under any proxy prefix. The 
 | GET | `api/events` | `Last-Event-ID` or `?since=<cursor>` | Server-sent events |
 | GET | `api/reports` | | `[{template, source, title, params}]`, as `tkt report --list --json` |
 | GET | `api/pins` | `?scope=` | The pin lists, as `tkt pins --json` |
+| GET | `api/ws` | `?scope=&all=1` | The workstreams, as `tkt ws --json` |
+| GET | `api/ws/:name` | `?scope=`; `?log=1&since=` | The workstream, as `tkt ws NAME --json`; with `log`, its state's changes. 404 for an unknown one |
+| GET | `api/ws/:name/journal` | `?scope=&n=&from=&to=&last=&after=&since=&until=&kind=&grep=&full=1&count=1&kinds=1` | As `tkt journal NAME … --json` |
+| GET | `api/journal` | the same | Every journal's entries, as `tkt journal … --json` |
+| POST | `api/mcp` | One JSON-RPC message or a batch | MCP over HTTP (tools `record` and `read`): JSON responses, 202 for notifications only, 405 for GET. Writes are recorded as the `--actor-header` user, else the server's actor |
 | GET | `api/reports/:name` | `?scope=` and the report's parameters (`?by=week&last=8`) | The report, as `tkt report --template <name> --json`; 400 for a bad or missing parameter, 404 for an unknown report |
 
 - **Status codes:**
@@ -260,6 +275,7 @@ All paths are relative (`api/…`), so the UI works under any proxy prefix. The 
   - Each message has `id: <cursor>` and data `{ticket, kind, actor, op, event}`.
   - When the epoch changes, `event: reset` tells the client to refetch everything.
   - `event: pins` (no id) says the pins changed; the client refetches `api/pins`. Pins are not ledger events, so they are not in the feed.
+  - `event: ws` (no id) says a workstream or journal changed (the workstream ledger's cursor moved); the client refetches what it shows.
   - The browser's automatic reconnect sends `Last-Event-ID`, so no change is missed.
   - A comment line is sent every 5 s. Verified: Bun closes idle connections after 10 s, and proxies drop silent ones.
   - The server polls the feed every 250 ms and rescans files every second, only while at least one client is connected. An unknown or malformed cursor is treated like a reset.
@@ -303,9 +319,10 @@ Two traps found and avoided:
   - `events`: the ledger events, replacing v1's feed table.
   - `statuses`: the configured statuses (`name`, `position`, `done`), so templates need not name the done statuses.
   - `pins`: the pinned tickets of every list (`list`, `ticket_id`, `note`, `pinned_by`, `pinned_at`).
+  - `workstreams`, `workstream_tickets`, `journal`: the workstreams with their state as JSON, their ticket sets, and every journal entry (`docs/workstreams-design.md` §8.4).
 - **Reports** are one definition for agents and people:
   - A template is `<name>.sql` plus `<name>.md`. The SQL declares parameters, `-- @param: name` (required), `-- @param: name = default` (a numeric default makes it a whole number) or `-- @param: name = a | b` (choices, the first is the default), then named queries, `-- @section: name`. The Markdown places each section with `{{name}}`.
-  - Built in, embedded in the binary: `activity` (by day or week from the events: opened, closed, comments, tickets touched, moves between statuses, actors; then the tickets closed and opened, and each actor's work), `summary`, `weekly` and `component`. A project adds or replaces templates in `.tickets/templates/`; an untouched copy of a template an earlier installer put there is ignored.
+  - Built in, embedded in the binary: `activity` (by day or week from the events: opened, closed, comments, tickets touched, moves between statuses, actors; then the tickets closed and opened, and each actor's work), `summary`, `weekly`, `component` and `workstreams` (active workstreams, their open tickets, recent journal entries). A project adds or replaces templates in `.tickets/templates/`; an untouched copy of a template an earlier installer put there is ignored.
   - One run returns `{template, source, title, scope, generated_at, params: [{name, default, choices, value}], sections: {name: [row]}, layout: [{text} | {section}], markdown}`. `tkt report` prints `markdown`; `--json` prints it all; `GET api/reports/<name>` returns it to the web page, which draws `layout`.
   - Dates are bucketed in the local time zone of the machine running tkt.
 

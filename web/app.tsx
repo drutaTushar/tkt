@@ -2,7 +2,7 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, u
 import { createRoot } from "react-dom/client";
 
 // The tkt web interface (docs/tkt-v2-spec.md §6.3): board, list, reports,
-// ticket and new-ticket pages over the HTTP API, with pins shown (not changed) everywhere. Routing is in the URL hash and every
+// ticket and new-ticket pages over the HTTP API, with pins and workstreams shown (not changed) everywhere. Routing is in the URL hash and every
 // request path is relative, so the page works under any proxy prefix.
 // Ticket text is only ever inserted as text (React escapes it); links in it
 // are made clickable, markdown is not rendered.
@@ -152,6 +152,8 @@ function App() {
   const [fatal, setFatal] = useState<string | null>(null);
   const [tick, setTick] = useState(0); // counts change events: the reports page reloads on it
   const [pinLists, setPinLists] = useState<PinList[]>([]);
+  const [wsList, setWsList] = useState<WsSummary[]>([]);
+  const [wsTick, setWsTick] = useState(0); // counts workstream changes and ticket changes: workstream pages reload on it
   const [storedFilters, setFilters] = useStored<Filters>("filters", NO_FILTERS);
   const filters = { ...NO_FILTERS, ...storedFilters }; // settings saved by an older page lack the newer filters
   const listSeq = useRef(0); // only the newest response is shown
@@ -165,6 +167,13 @@ function App() {
   }, [scope]);
   const refresh = useCoalesced(() => Promise.all([loadList(), loadMeta()]), 250);
   const loadPins = useCallback(() => call<PinList[]>("GET", "api/pins").then(setPinLists).catch(() => {}), []);
+  const loadWs = useCallback(() => call<WsSummary[]>("GET", `api/ws?all=1&scope=${scope}`).then(setWsList).catch(() => {}), [scope]);
+  const wsReload = useCoalesced(loadWs, 300);
+  const wsCtx = useMemo(() => {
+    const byTicket = new Map<string, string[]>();
+    for (const w of wsList) for (const id of w.tickets) byTicket.set(id, [...(byTicket.get(id) ?? []), w.name]);
+    return { byTicket, items: new Map(items.map((i) => [i.id, i])) };
+  }, [wsList, items]);
   const pins = useMemo(() => {
     const byId = new Map<string, Pin[]>();
     for (const l of pinLists) for (const p of l.tickets) byId.set(p.id, [...(byId.get(p.id) ?? []), p]);
@@ -173,6 +182,7 @@ function App() {
 
   useEffect(() => { loadMeta().catch((e) => setFatal(explain(e))); }, [loadMeta]);
   useEffect(() => { loadPins(); }, [loadPins]);
+  useEffect(() => { loadWs(); }, [loadWs]);
 
   useEffect(() => {
     let es: EventSource | null = null;
@@ -182,22 +192,26 @@ function App() {
       es = new EventSource(`api/events?since=${encodeURIComponent(cursor)}`);
       es.onopen = () => { setConn("live"); loadPins(); };
       es.addEventListener("pins", () => loadPins());
+      es.addEventListener("ws", () => { setWsTick((n) => n + 1); wsReload(); });
       es.onerror = () => setConn("reconnecting");
       es.onmessage = (m) => {
         const d = JSON.parse(m.data) as { ticket: string; actor: string | null };
         setBumps((b) => ({ ...b, [d.ticket]: { n: (b[d.ticket]?.n ?? 0) + 1, actor: d.actor } }));
         setTick((n) => n + 1);
+        setWsTick((n) => n + 1);
         refresh();
       };
       es.addEventListener("reset", () => {
         setBumps((b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, { ...v, n: v.n + 1 }])));
         setTick((n) => n + 1);
+        setWsTick((n) => n + 1);
         refresh();
         loadPins();
+        wsReload();
       });
     }).catch((e) => setFatal(explain(e)));
     return () => { closed = true; es?.close(); };
-  }, [loadList, refresh, loadPins]);
+  }, [loadList, refresh, loadPins, wsReload]);
 
   if (fatal) return <div className="fatal">Cannot reach tkt: {fatal}</div>;
   if (!meta) return <div className="loading">Loading…</div>;
@@ -208,6 +222,10 @@ function App() {
     body = <TicketPage key={`${route[1]}:${scope}`} id={route[1]} scope={scope} meta={meta} bump={bumps[route[1]]} onSaved={refresh} />;
   } else if (page === "reports") {
     body = <Reports meta={meta} scope={scope} tick={tick} name={route[1] || "activity"} />;
+  } else if (page === "ws" && route[1]) {
+    body = <WorkstreamPage key={`${route[1]}:${scope}`} name={route[1]} entry={route[2] ? Number(route[2]) : undefined} scope={scope} tick={wsTick} />;
+  } else if (page === "ws") {
+    body = <WorkstreamList scope={scope} tick={wsTick} />;
   } else if (page === "new") {
     body = <NewTicket meta={meta} onCreated={(id) => { refresh(); location.hash = `#/t/${id}`; }} />;
   } else {
@@ -217,19 +235,20 @@ function App() {
   const openPins = items.filter((i) => pins.byId.has(i.id) && !done.includes(i.fields.status ?? "")).length;
 
   return (
-    <PinsCtx.Provider value={pins.byId}>
+    <PinsCtx.Provider value={pins.byId}><WsCtx.Provider value={wsCtx}><DoneCtx.Provider value={meta.config.workflow.done}>
       <header className="top">
         <a className="brand" href="#/">{meta.project.name}</a>
         <nav>
           <a href="#/" className={page === "" ? "on" : ""}>Board</a>
           <a href="#/list" className={page === "list" ? "on" : ""}>List</a>
+          <a href="#/ws" className={page === "ws" ? "on" : ""}>Workstreams</a>
           <a href="#/reports" className={page === "reports" ? "on" : ""}>Reports</a>
         </nav>
         <div className="scope" role="group" aria-label="View">
           <button className={scope === "live" ? "on" : ""} onClick={() => setScope("live")} title="Every worktree and unmerged branch on this machine">Live</button>
           <button className={scope === "branch" ? "on" : ""} onClick={() => setScope("branch")} title="Only what is in this checkout">Branch: {meta.branch || "?"}</button>
         </div>
-        <GoTo meta={meta} items={items} />
+        <GoTo meta={meta} items={items} ws={wsList} />
         <span className="spacer" />
         {openPins ? (
           <button className="pill pin" title={`${openPins} pinned ticket(s) not done yet: list them`}
@@ -242,7 +261,7 @@ function App() {
       </header>
       {notice ? <div className="notice" role="status">{notice} <button onClick={() => setNotice(null)}>Dismiss</button></div> : null}
       <main>{body}</main>
-    </PinsCtx.Provider>
+    </DoneCtx.Provider></WsCtx.Provider></PinsCtx.Provider>
   );
 }
 
@@ -268,10 +287,10 @@ function Pinned({ id }: { id: string }) {
 const GOTO_SHOWN = 50;
 
 /**
- * The top bar's search, on every page: matching tickets (not done first, then the most
- * recently changed) drop down under it; Enter or a click opens one. "/" focuses it.
+ * The top bar's search, on every page: matching workstreams, then matching tickets (not done
+ * first, then the most recently changed) drop down under it; Enter or a click opens one. "/" focuses it.
  */
-function GoTo({ meta, items }: { meta: Meta; items: Item[] }) {
+function GoTo({ meta, items, ws }: { meta: Meta; items: Item[]; ws: WsSummary[] }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
@@ -281,7 +300,13 @@ function GoTo({ meta, items }: { meta: Meta; items: Item[] }) {
     Number(done.includes(a.fields.status ?? "")) - Number(done.includes(b.fields.status ?? "")) ||
     b.updated_at.localeCompare(a.updated_at)), [items, q, done]);
   const shown = hits.slice(0, GOTO_SHOWN);
-  const cur = Math.min(at, shown.length - 1);
+  const wsHits = useMemo(() => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    return !words.length ? [] : ws.filter((w) => { const s = `${w.name} ${w.title}`.toLowerCase(); return words.every((x) => s.includes(x)); }).slice(0, 5);
+  }, [ws, q]);
+  type Row = { key: string; ws?: WsSummary; item?: Item };
+  const rows: Row[] = [...wsHits.map((w) => ({ key: `ws-${w.name}`, ws: w })), ...shown.map((i) => ({ key: i.id, item: i }))];
+  const cur = Math.min(at, rows.length - 1);
   const listed = open && q.trim() !== "";
 
   useEffect(() => {
@@ -294,38 +319,45 @@ function GoTo({ meta, items }: { meta: Meta; items: Item[] }) {
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
   }, []);
-  useEffect(() => { if (listed && shown[cur]) document.getElementById(`goto-${shown[cur].id}`)?.scrollIntoView({ block: "nearest" }); }, [listed, cur, shown]);
+  useEffect(() => { if (listed && rows[cur]) document.getElementById(`goto-${rows[cur]!.key}`)?.scrollIntoView({ block: "nearest" }); }, [listed, cur, rows.length]); // eslint-disable-line
 
-  const go = (i: Item | undefined) => {
-    if (!i) return;
-    location.hash = `#/t/${encodeURIComponent(i.id)}`;
+  const go = (r: Row | undefined) => {
+    if (!r) return;
+    location.hash = r.ws ? `#/ws/${encodeURIComponent(r.ws.name)}` : `#/t/${encodeURIComponent(r.item!.id)}`;
     setQ("");
     box.current?.blur();
   };
   return (
     <div className="goto">
       <input ref={box} type="search" placeholder="Go to ticket (/)" aria-label="Go to ticket" role="combobox"
-        aria-expanded={listed} aria-controls="goto-list" aria-activedescendant={listed && shown[cur] ? `goto-${shown[cur].id}` : undefined}
+        aria-expanded={listed} aria-controls="goto-list" aria-activedescendant={listed && rows[cur] ? `goto-${rows[cur]!.key}` : undefined}
         value={q} onChange={(e) => { setQ(e.target.value); setAt(0); setOpen(true); }}
         onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown") { e.preventDefault(); setAt(Math.min(cur + 1, shown.length - 1)); }
+          if (e.key === "ArrowDown") { e.preventDefault(); setAt(Math.min(cur + 1, rows.length - 1)); }
           else if (e.key === "ArrowUp") { e.preventDefault(); setAt(Math.max(cur - 1, 0)); }
-          else if (e.key === "Enter") { e.preventDefault(); go(shown[cur]); }
+          else if (e.key === "Enter") { e.preventDefault(); go(rows[cur]); }
           else if (e.key === "Escape") { e.preventDefault(); if (q) setQ(""); else box.current?.blur(); }
         }} />
       {listed ? (
         <ul id="goto-list" role="listbox" className="goto-list" onMouseDown={(e) => e.preventDefault()}>
-          {shown.map((i, k) => (
-            <li key={i.id} id={`goto-${i.id}`} role="option" aria-selected={k === cur}
-              className={`${k === cur ? "on" : ""} ${done.includes(i.fields.status ?? "") ? "done" : ""}`}
-              onMouseEnter={() => setAt(k)} onClick={() => go(i)}>
-              <span className="id">{i.id}</span>
-              <span className="t">{i.fields.title || "(untitled)"}</span>
-              <span className="pill">{i.fields.status}</span>
+          {rows.map((r, k) => r.ws ? (
+            <li key={r.key} id={`goto-${r.key}`} role="option" aria-selected={k === cur} className={k === cur ? "on" : ""}
+              onMouseEnter={() => setAt(k)} onClick={() => go(r)}>
+              <span className="id">{r.ws.name}</span>
+              <span className="t">{r.ws.title || "(journal only)"}</span>
+              <span className="pill ws">workstream</span>
+            </li>
+          ) : (
+            <li key={r.key} id={`goto-${r.key}`} role="option" aria-selected={k === cur}
+              className={`${k === cur ? "on" : ""} ${done.includes(r.item!.fields.status ?? "") ? "done" : ""}`}
+              onMouseEnter={() => setAt(k)} onClick={() => go(r)}>
+              <span className="id">{r.item!.id}</span>
+              <span className="t">{r.item!.fields.title || "(untitled)"}</span>
+              <span className="pill">{r.item!.fields.status}</span>
             </li>
           ))}
-          {!shown.length ? <li className="empty">No ticket matches</li> : null}
+          {!rows.length ? <li className="empty">No ticket matches</li> : null}
           {hits.length > shown.length ? <li className="hint">{hits.length - shown.length} more: add a word to narrow it down</li> : null}
         </ul>
       ) : null}
@@ -687,6 +719,315 @@ function ReportTable({ rows }: { rows: Row[] }) {
   );
 }
 
+// ── Workstreams (tkt ws / journal / record: written by agents, shown here) ──
+
+interface WsHeadline { name: string; n: number; at: string; actor: string; kind: string; title: string }
+interface WsEntry extends WsHeadline { entry: Record<string, unknown>; event: string; tickets: string[] }
+interface WsProgress { total: number; done: number; not_done: number; by_status: Record<string, number> }
+interface WsSummary {
+  name: string; title: string; status: string; summary: string; shape: string | null; rev: number | null;
+  updated_at: string; updated_by: string; progress: WsProgress; journal: { count: number; last: WsHeadline | null };
+  state_bytes: number; conflicts: number; tickets: string[];
+}
+interface WsConflict { path: string; values: { value: unknown; by: string; at: string; event: string }[] }
+interface WsTicket { id: string; title: string; status: string; severity: string; priority: string; assignee: string; done: boolean; found: boolean }
+interface WsView {
+  name: string; title: string; status: string; summary: string; shape: { name: string; check: string } | null;
+  state: Record<string, unknown>; rev: number | null; created_at: string; created_by: string; updated_at: string; updated_by: string;
+  sections: Record<string, { at: string; by: string; event: string }>; conflicts: WsConflict[];
+  tickets: WsTicket[]; progress: WsProgress; journal: { count: number; last: WsHeadline[] };
+  state_bytes: number; shape_problems: string[]; warnings: string[];
+}
+interface WsChange { event: string; at: string; actor: string; op: string; patch: Record<string, unknown> | null; add: string[]; remove: string[] }
+
+const WS_RESERVED = new Set(["title", "status", "summary", "shape"]);
+const TICKET_IN_TEXT = /(\b\d{8}-[0-9a-f]{4,8}\b)/;
+const WsCtx = createContext<{ byTicket: Map<string, string[]>; items: Map<string, Item> }>({ byTicket: new Map(), items: new Map() });
+
+function Progress({ p }: { p: WsProgress }) {
+  if (!p.total) return null;
+  return (
+    <span className="progress-wrap" title={Object.entries(p.by_status).map(([s, n]) => `${s}: ${n}`).join(", ")}>
+      <span className="progress"><span style={{ width: `${Math.round((p.done / p.total) * 100)}%` }} /></span>
+      {p.done} of {p.total} done
+    </span>
+  );
+}
+
+/** A ticket id in text: a link with the ticket's live status. */
+function TicketChip({ id }: { id: string }) {
+  const { items } = useContext(WsCtx);
+  const done = useContext(DoneCtx);
+  const i = items.get(id);
+  const status = i?.fields.status ?? "";
+  return (
+    <a className={`tchip ${done.includes(status) ? "done" : ""}`} href={`#/t/${encodeURIComponent(id)}`} title={i ? `${i.fields.title}` : "Not in the live view"}>
+      <span className="id">{id}</span>{i ? <span className="st">{status}</span> : null}
+    </a>
+  );
+}
+const DoneCtx = createContext<string[]>([]);
+
+/** A string from a workstream: links clickable, ticket ids as chips. */
+function WsText({ text }: { text: string }) {
+  const parts = text.split(TICKET_IN_TEXT);
+  return <>{parts.map((p, i) => (i % 2 ? <TicketChip key={i} id={p} /> : <Text key={i} text={p} />))}</>;
+}
+
+function ticketIdsIn(v: unknown): string[] {
+  return [...new Set(JSON.stringify(v ?? null).match(/\b\d{8}-[0-9a-f]{4,8}\b/g) ?? [])];
+}
+
+/** "3 of 5 done" for an object that lists tickets. */
+function ObjProgress({ v }: { v: unknown }) {
+  const { items } = useContext(WsCtx);
+  const done = useContext(DoneCtx);
+  const ids = ticketIdsIn(v).filter((id) => items.has(id));
+  if (ids.length < 2) return null;
+  const n = ids.filter((id) => done.includes(items.get(id)!.fields.status ?? "")).length;
+  return <span className="pill" title="Tickets listed here">{n} of {ids.length} done</span>;
+}
+
+const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const scalarText = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+
+/** Any JSON, rendered by its form: objects as labelled rows, arrays of like objects as tables, other arrays as lists. */
+function JsonView({ v, path, conflicts }: { v: unknown; path: string; conflicts: Map<string, WsConflict> }) {
+  const mark = (p: string) => {
+    const c = conflicts.get(p);
+    return c ? <span className="badge conflict" title={`Changed concurrently: ${c.values.map((x) => `${scalarText(x.value)} (${x.by}, ${when(x.at)})`).join("; ")}. One more write resolves it.`}>conflict</span> : null;
+  };
+  if (Array.isArray(v)) {
+    if (!v.length) return <span className="empty">none</span>;
+    const objs = v.every(isPlain);
+    const cols = objs ? [...new Set(v.flatMap((x) => Object.keys(x as object)))] : [];
+    if (objs && cols.length <= 8 && v.every((x) => Object.values(x as object).every((y) => !isPlain(y)))) {
+      return (
+        <div className="table-wrap">
+          <table className="list ws-table">
+            <thead><tr>{cols.map((c) => <th key={c}>{c.replace(/_/g, " ")}</th>)}</tr></thead>
+            <tbody>{v.map((x, i) => <tr key={i}>{cols.map((c) => <td key={c}>{(x as any)[c] === undefined ? "" : <JsonView v={(x as any)[c]} path={`${path}[${i}].${c}`} conflicts={conflicts} />}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
+      );
+    }
+    const short = v.every((x) => !isPlain(x) && !Array.isArray(x) && scalarText(x).length <= 40) && v.length <= 6 && v.map(scalarText).join("").length <= 120;
+    if (short) return <span className="ws-inline">{v.map((x, i) => <Fragment key={i}>{i ? <span className="sep"> · </span> : null}<JsonView v={x} path={`${path}[${i}]`} conflicts={conflicts} /></Fragment>)}</span>;
+    return <ul className="ws-list">{v.map((x, i) => <li key={i}><JsonView v={x} path={`${path}[${i}]`} conflicts={conflicts} /></li>)}</ul>;
+  }
+  if (isPlain(v)) {
+    const entries = Object.entries(v);
+    if (!entries.length) return <span className="empty">empty</span>;
+    return (
+      <div className="kv">
+        {entries.map(([k, x]) => {
+          const p = path ? `${path}.${k}` : k;
+          return (
+            <Fragment key={k}>
+              <div className="k">{k.replace(/_/g, " ")} {isPlain(x) ? <ObjProgress v={x} /> : null}</div>
+              <div className="v"><JsonView v={x} path={p} conflicts={conflicts} /> {mark(p)}</div>
+            </Fragment>
+          );
+        })}
+      </div>
+    );
+  }
+  if (typeof v === "string") return <span className="ws-str"><WsText text={v} /></span>;
+  return <span className="ws-val">{JSON.stringify(v)}</span>;
+}
+
+/** Every workstream: what it is, where it stands, its tickets' progress, its latest journal entry. */
+function WorkstreamList({ scope, tick }: { scope: Scope; tick: number }) {
+  const [list, setList] = useState<WsSummary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => call<WsSummary[]>("GET", `api/ws?all=1&scope=${scope}`).then((x) => { setList(x); setError(null); }).catch((e) => setError(explain(e))), [scope]);
+  const reload = useCoalesced(load, 300);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (tick) reload(); }, [tick, reload]);
+  if (error) return <p className="error">{error}</p>;
+  if (!list) return <p className="hint">Loading…</p>;
+  const hidden = (w: WsSummary) => ["done", "dropped"].includes(w.status.toLowerCase());
+  const active = list.filter((w) => !hidden(w)), done = list.filter(hidden);
+  const card = (w: WsSummary) => (
+    <a key={w.name} className="card ws-card" href={`#/ws/${encodeURIComponent(w.name)}`}>
+      <div className="ws-card-head"><span className="id">{w.name}</span>{w.status ? <span className="pill">{w.status}</span> : null}{w.conflicts ? <span className="badge conflict">{w.conflicts} conflicted</span> : null}</div>
+      <div className="card-title">{w.title || (w.rev === null ? "(journal only)" : "(untitled)")}</div>
+      {w.summary ? <div className="ws-summary">{w.summary}</div> : null}
+      <div className="card-meta"><Progress p={w.progress} /></div>
+      {w.journal.last ? <div className="hint">#{w.journal.last.n} {w.journal.last.title}</div> : null}
+      <div className="hint">{w.journal.count} journal {w.journal.count === 1 ? "entry" : "entries"} · {when(w.updated_at)} by {w.updated_by}</div>
+    </a>
+  );
+  return (
+    <div className="page wide">
+      <h1>Workstreams</h1>
+      {!list.length ? (
+        <p className="empty">No workstreams yet. Agents start one with <code>tkt record NAME --stdin</code>: a summary of a larger story, its tickets and its journal, committed with the code.</p>
+      ) : null}
+      <div className="ws-cards">{active.map(card)}</div>
+      {done.length ? <details className="ws-done"><summary>Done or dropped ({done.length})</summary><div className="ws-cards">{done.map(card)}</div></details> : null}
+    </div>
+  );
+}
+
+/** One workstream: its state rendered whatever its shape, its tickets, its history and its journal. */
+function WorkstreamPage({ name, entry, scope, tick }: { name: string; entry?: number; scope: Scope; tick: number }) {
+  const [v, setV] = useState<WsView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [seen, setSeen] = useStored<Record<string, string>>("wsSeen", {});
+  const [prev] = useState(() => seen[name] ?? ""); // the last visit before this one
+  const load = useCallback(() => call<WsView>("GET", `api/ws/${encodeURIComponent(name)}?scope=${scope}`).then((x) => { setV(x); setError(null); }).catch((e) => setError(explain(e))), [name, scope]);
+  const reload = useCoalesced(load, 300);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (tick) reload(); }, [tick, reload]);
+  useEffect(() => { if (v?.updated_at) setSeen({ ...seen, [name]: v.updated_at > (seen[name] ?? "") ? v.updated_at : seen[name]! }); }, [v?.updated_at]); // eslint-disable-line
+
+  if (error) return <div className="page"><div className="crumbs"><a href="#/ws">Workstreams</a> / {name}</div><p className="error">{error}</p></div>;
+  if (!v) return <p className="hint">Loading…</p>;
+  const conflicts = new Map(v.conflicts.map((c) => [c.path, c]));
+  const sections = Object.entries(v.state).filter(([k]) => !WS_RESERVED.has(k));
+  const changed = prev ? sections.filter(([k]) => (v.sections[k]?.at ?? "") > prev).map(([k]) => k) : [];
+  return (
+    <div className="page">
+      <div className="crumbs">
+        <a href="#/ws">Workstreams</a> / <span className="id">{v.name}</span>
+        {v.rev !== null ? <span className="rev" title="Pass it as if_rev when you rewrite something you read">rev {v.rev}</span> : null}
+        {v.shape ? <span className="pill" title="This workstream follows a shape: tkt ws --shape NAME">shape {v.shape.name} ({v.shape.check})</span> : null}
+      </div>
+      <h1>{v.title || (v.rev === null ? `${v.name} (journal only)` : v.name)} {v.status ? <span className="pill">{v.status}</span> : null}</h1>
+      {v.summary ? <p className="ws-lead"><WsText text={v.summary} /></p> : null}
+      <p className="hint">
+        {v.updated_at ? <>Updated {when(v.updated_at)} by {v.updated_by}</> : null}
+        {v.created_at ? <> · started {when(v.created_at)} by {v.created_by}</> : null}
+        {prev && changed.length ? <> · <b className="ws-changed-note">{changed.length} section(s) changed since your last visit ({when(prev)})</b></> : null}
+      </p>
+      {v.conflicts.length ? <div className="notice error">Changed concurrently: {v.conflicts.map((c) => c.path).join(", ")}. The latest value is shown; the next write of each resolves it.</div> : null}
+      {v.shape_problems.length ? <div className="notice">Shape {v.shape?.name}: {v.shape_problems.join("; ")}</div> : null}
+      {v.warnings.map((w, i) => <div key={i} className="notice">{w}</div>)}
+
+      {v.tickets.length ? (
+        <>
+          <h2>Tickets <Progress p={v.progress} /></h2>
+          <table className="list">
+            <tbody>{v.tickets.map((x) => (
+              <tr key={x.id} className={x.done ? "done-row" : ""}>
+                <td><a className="id" href={`#/t/${encodeURIComponent(x.id)}`}>{x.id}</a></td>
+                <td><a href={`#/t/${encodeURIComponent(x.id)}`}>{x.found ? x.title || "(untitled)" : "(not in the live view)"}</a></td>
+                <td><span className="pill">{x.status}</span></td><td>{x.severity}</td><td>{x.priority}</td><td>{x.assignee}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </>
+      ) : null}
+
+      {sections.map(([k, x]) => (
+        <section key={k} className={`ws-sec ${changed.includes(k) ? "changed" : ""}`}>
+          <h2><span className="ws-k">{k.replace(/_/g, " ")}</span> {isPlain(x) ? <ObjProgress v={x} /> : null} {conflicts.has(k) ? <span className="badge conflict">conflict</span> : null}
+            {v.sections[k] ? <span className="hint ws-when">{changed.includes(k) ? "changed " : ""}{when(v.sections[k]!.at)} by {v.sections[k]!.by}</span> : null}
+          </h2>
+          <JsonView v={x} path={k} conflicts={conflicts} />
+        </section>
+      ))}
+
+      <WsHistory name={v.name} scope={scope} rev={v.rev} />
+      <Journal name={v.name} scope={scope} tick={tick} open={entry} count={v.journal.count} />
+      <p className="hint">Agents change this with <code>tkt record {v.name}</code>; read it with <code>tkt ws {v.name}</code> and <code>tkt journal {v.name}</code>.</p>
+    </div>
+  );
+}
+
+function WsHistory({ name, scope, rev }: { name: string; scope: Scope; rev: number | null }) {
+  const [open, setOpen] = useState(false);
+  const [log, setLog] = useState<WsChange[] | null>(null);
+  useEffect(() => { if (open) call<WsChange[]>("GET", `api/ws/${encodeURIComponent(name)}?log=1&scope=${scope}`).then(setLog).catch(() => setLog([])); }, [open, name, scope, rev]);
+  if (rev === null) return null;
+  return (
+    <details className="ws-history" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>History of the state</summary>
+      {!log ? <p className="hint">Loading…</p> : (
+        <ol className="events">{[...log].reverse().map((c) => (
+          <li key={c.event} className="event">
+            <div className="head"><span className="who">{c.actor}</span> <span className="op">{c.op}</span> <span className="when">{when(c.at)}</span></div>
+            {c.patch ? <pre className="ws-patch">{JSON.stringify(c.patch, null, 2)}</pre> : null}
+            {c.add.length || c.remove.length ? <ul className="changes">{c.add.map((x) => <li key={`a${x}`}>+ ticket <TicketChip id={x} /></li>)}{c.remove.map((x) => <li key={`r${x}`}>− ticket <TicketChip id={x} /></li>)}</ul> : null}
+          </li>
+        ))}</ol>
+      )}
+    </details>
+  );
+}
+
+/** The journal: newest first, headlines that open into the whole entry; filtered by kind, words and dates. */
+function Journal({ name, scope, tick, open, count }: { name: string; scope: Scope; tick: number; open?: number; count: number }) {
+  const [heads, setHeads] = useState<WsHeadline[] | null>(null);
+  const [kinds, setKinds] = useState<{ kind: string; count: number }[]>([]);
+  const [f, setF] = useState({ kind: "", grep: "", since: "", until: "" });
+  const [full, setFull] = useState<Record<number, WsEntry[]>>({});
+  const [shown, setShown] = useState<Set<number>>(() => new Set(open ? [open] : []));
+  const q = new URLSearchParams({ scope, last: "500", ...Object.fromEntries(Object.entries(f).filter(([, x]) => x.trim())) }).toString();
+  const load = useCallback(async () => {
+    const [h, k] = await Promise.all([
+      call<WsHeadline[]>("GET", `api/ws/${encodeURIComponent(name)}/journal?${q}`),
+      call<{ kind: string; count: number }[]>("GET", `api/ws/${encodeURIComponent(name)}/journal?kinds=1&scope=${scope}`),
+    ]);
+    setHeads(h); setKinds(k);
+  }, [name, q, scope]);
+  const reload = useCoalesced(load, 300);
+  useEffect(() => { load().catch(() => setHeads([])); }, [load]);
+  useEffect(() => { if (tick) reload(); }, [tick, reload]);
+  const fetchFull = useCallback((n: number) => {
+    call<WsEntry[]>("GET", `api/ws/${encodeURIComponent(name)}/journal?n=${n}&scope=${scope}`).then((x) => setFull((m) => ({ ...m, [n]: x }))).catch(() => {});
+  }, [name, scope]);
+  useEffect(() => { for (const n of shown) if (!full[n]) fetchFull(n); }, [shown]); // eslint-disable-line
+  useEffect(() => { if (open && heads) document.getElementById(`entry-${open}`)?.scrollIntoView({ block: "center" }); }, [open, heads]);
+  const toggle = (n: number) => setShown((s) => { const x = new Set(s); if (x.has(n)) x.delete(n); else x.add(n); return x; });
+  if (!count && !heads?.length) return null;
+  const filtered = Object.values(f).some((x) => x.trim());
+  return (
+    <section className="ws-journal">
+      <h2>Journal <span className="count">{count} {count === 1 ? "entry" : "entries"}</span></h2>
+      <div className="filters">
+        <input type="search" placeholder="Words in entries" aria-label="Words in entries" value={f.grep} onChange={(e) => setF({ ...f, grep: e.target.value })} />
+        <select aria-label="Kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>
+          <option value="">Any kind</option>
+          {kinds.filter((k) => k.kind).map((k) => <option key={k.kind} value={k.kind}>{k.kind} ({k.count})</option>)}
+        </select>
+        <label className="param">from <input type="date" value={f.since} onChange={(e) => setF({ ...f, since: e.target.value })} /></label>
+        <label className="param">to <input type="date" value={f.until} onChange={(e) => setF({ ...f, until: e.target.value })} /></label>
+        {filtered ? <button onClick={() => setF({ kind: "", grep: "", since: "", until: "" })}>Clear</button> : null}
+      </div>
+      {!heads ? <p className="hint">Loading…</p> : !heads.length ? <p className="empty">No entry matches.</p> : (
+        <ol className="ws-entries">{[...heads].reverse().map((h) => (
+          <li key={`${h.n}-${h.at}`} id={`entry-${h.n}`} className={shown.has(h.n) ? "open" : ""}>
+            <button className="ws-entry-head" onClick={() => toggle(h.n)} aria-expanded={shown.has(h.n)}>
+              <span className="n">#{h.n}</span> {h.kind ? <span className="chip">{h.kind}</span> : null} <span className="t">{h.title}</span>
+              <span className="hint">{when(h.at)} · {h.actor}</span>
+            </button>
+            {shown.has(h.n) ? (full[h.n] ?? []).filter((e) => e.at === h.at).map((e) => {
+              const rest = Object.fromEntries(Object.entries(e.entry).filter(([k]) => k !== "title" && k !== "kind"));
+              return <div key={e.event} className="ws-entry-body"><JsonView v={rest} path="" conflicts={new Map()} /></div>;
+            }) : null}
+          </li>
+        ))}</ol>
+      )}
+    </section>
+  );
+}
+
+/** On a ticket's page: the workstreams it belongs to, and the journal entries that mention it. */
+function InWorkstreams({ id, scope }: { id: string; scope: Scope }) {
+  const names = useContext(WsCtx).byTicket.get(id) ?? [];
+  const [mentions, setMentions] = useState<WsHeadline[]>([]);
+  useEffect(() => { call<WsHeadline[]>("GET", `api/journal?grep=${encodeURIComponent(id)}&last=20&scope=${scope}`).then(setMentions).catch(() => setMentions([])); }, [id, scope]);
+  if (!names.length && !mentions.length) return null;
+  return (
+    <div className="in-ws">
+      {names.length ? <div>In workstream{names.length > 1 ? "s" : ""}: {names.map((n, i) => <Fragment key={n}>{i ? ", " : ""}<a href={`#/ws/${encodeURIComponent(n)}`}><b>{n}</b></a></Fragment>)}</div> : null}
+      {mentions.length ? <div>Journal: {mentions.map((m, i) => <Fragment key={`${m.name}${m.n}${m.at}`}>{i ? " · " : ""}<a href={`#/ws/${encodeURIComponent(m.name)}/${m.n}`}>{m.name} #{m.n}</a> {m.title}</Fragment>)}</div> : null}
+    </div>
+  );
+}
+
 // ── Ticket page ─────────────────────────────────────────────────────────────
 
 const FIELD_GRID: [string, string][] = [
@@ -778,6 +1119,7 @@ function TicketPage({ id, scope, meta, bump, onSaved }: {
     <div className="page ticket">
       <div className="crumbs"><a href="#/">Board</a> / <span className="id">{t.id}</span> <span className="rev" title="Every change is checked against this">rev {t.rev}</span></div>
       <Pinned id={t.id} />
+      <InWorkstreams id={t.id} scope={scope} />
       {stale ? <div className="notice">{stale} Your edit is kept. <button onClick={() => { setTitle(null); setDesc(null); load(); }}>Discard my edit and reload</button></div> : null}
       {msg ? <div className="notice error" role="alert">{msg} <button onClick={() => setMsg(null)}>Dismiss</button></div> : null}
 

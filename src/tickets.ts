@@ -528,7 +528,7 @@ function atOf(eventId: string): string {
 }
 
 /** Ledger errors → TktError with the same exit code (3 conflict, 5 busy, 1 other). */
-function guard<T>(fn: () => T): T {
+export function guard<T>(fn: () => T): T {
   try {
     return fn();
   } catch (e) {

@@ -21,6 +21,10 @@ import WEEKLY_MD from "./reports/weekly.md" with { type: "text" };
 import COMPONENT_SQL from "./reports/component.sql" with { type: "text" };
 // @ts-ignore
 import COMPONENT_MD from "./reports/component.md" with { type: "text" };
+// @ts-ignore
+import WORKSTREAMS_SQL from "./reports/workstreams.sql" with { type: "text" };
+// @ts-ignore
+import WORKSTREAMS_MD from "./reports/workstreams.md" with { type: "text" };
 
 // Reports (docs/tkt-v2-spec.md §7): a template is a pair of files, <name>.sql
 // and <name>.md. The SQL file declares its parameters (`-- @param: by = day | week`)
@@ -37,6 +41,7 @@ const BUILT_IN: Record<string, { sql: string; md: string }> = {
   summary: { sql: SUMMARY_SQL, md: SUMMARY_MD },
   weekly: { sql: WEEKLY_SQL, md: WEEKLY_MD },
   component: { sql: COMPONENT_SQL, md: COMPONENT_MD },
+  workstreams: { sql: WORKSTREAMS_SQL, md: WORKSTREAMS_MD },
 };
 
 /** sha256 of the template files earlier tkt installers copied into projects: an untouched copy is not a customization. */

@@ -239,7 +239,7 @@ describe("query, report, schema, validate", () => {
     expect(need.code).toBe(1);
     expect(need.err).toContain(`Report "component" needs --component <value>.`);
     const list = await ok(r, ["report", "--list"]);
-    expect(list.map((x: any) => [x.template, x.source])).toEqual([["activity", "built-in"], ["summary", "built-in"], ["weekly", "built-in"], ["component", "built-in"]]);
+    expect(list.map((x: any) => [x.template, x.source])).toEqual([["activity", "built-in"], ["summary", "built-in"], ["weekly", "built-in"], ["component", "built-in"], ["workstreams", "built-in"]]);
     expect(list[0]).toMatchObject({ title: "test — Activity by day", params: [{ name: "by", default: "day", choices: ["day", "week"] }, { name: "last", default: "14", choices: [] }] });
     expect(list[3].params).toEqual([{ name: "component", default: "", choices: [] }]);
     expect((await tkt(r, ["query", "SELECT name, position, done FROM statuses WHERE done = 1", "--json"])).json)
@@ -301,7 +301,7 @@ describe("query, report, schema, validate", () => {
     const mine = await ok(r, ["report", "--template", "weekly"]);
     expect(mine).toMatchObject({ source: "project", title: "Mine" });
     expect((await ok(r, ["report", "--list"])).map((x: any) => `${x.template}:${x.source}`))
-      .toEqual(["activity:built-in", "summary:built-in", "weekly:project", "component:built-in", "c:project"]);
+      .toEqual(["activity:built-in", "summary:built-in", "weekly:project", "component:built-in", "workstreams:built-in", "c:project"]);
 
     writeFileSync(join(dir, "half.sql"), "-- @section: x\nSELECT 1;\n");
     const half = await tkt(r, ["report", "--template", "half"]);
@@ -309,7 +309,7 @@ describe("query, report, schema, validate", () => {
     expect(half.err).toContain(".tickets/templates/half.sql has no half.md");
     const none = await tkt(r, ["report", "--template", "nope"]);
     expect(none.code).toBe(1);
-    expect(none.err).toContain(`Template "nope" not found. Available: activity, summary, weekly, component, c, half`);
+    expect(none.err).toContain(`Template "nope" not found. Available: activity, summary, weekly, component, workstreams, c, half`);
     const listed = await tkt(r, ["report", "--list"]);
     expect(listed.code).toBe(0);
     expect(listed.err).toContain("half.sql has no half.md");

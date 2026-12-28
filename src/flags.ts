@@ -18,6 +18,7 @@ export interface Flags {
 /** Switches: never take a value, so `--json "text"` leaves "text" positional. */
 export const SWITCHES = new Set([
   "json", "stdin", "ready", "conflicted", "unmerged", "branch", "rebuild", "quiet", "dry-run", "done",
+  "all", "log", "shapes", "full", "count", "kinds",
 ]);
 
 export function parseFlags(args: string[], allowed?: string[]): Flags {

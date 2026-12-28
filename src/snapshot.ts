@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import type { Scope } from "./ledger/ledger";
 import { readPins } from "./pins";
 import { fieldOf, Tickets } from "./tickets";
+import { Workstreams } from "./ws";
 
 // `query` and `report` run against an in-memory SQLite database built from
 // the chosen view on every run (docs/tkt-v2-spec.md §7): read-only by
@@ -9,6 +10,8 @@ import { fieldOf, Tickets } from "./tickets";
 // so existing templates and queries keep working. `statuses` is the config's
 // list in order, with done = 1 for workflow.done: reports use it instead of
 // naming statuses. `pins` are the pinned tickets of every list (tkt pins).
+// `workstreams`, `workstream_tickets` and `journal` are the workstreams
+// (tkt ws, tkt journal); `state` and `entry` are JSON, for json_extract.
 
 export const SNAPSHOT_DDL = `
 CREATE TABLE tickets (
@@ -31,6 +34,17 @@ CREATE TABLE statuses (
 CREATE TABLE pins (
   list TEXT, ticket_id TEXT, note TEXT, pinned_by TEXT, pinned_at TEXT, PRIMARY KEY (list, ticket_id)
 );
+CREATE TABLE workstreams (
+  name TEXT PRIMARY KEY, title TEXT, status TEXT, summary TEXT, shape TEXT, state TEXT, rev INTEGER, conflicts TEXT,
+  created_at TEXT, created_by TEXT, updated_at TEXT, updated_by TEXT, tickets_total INTEGER, tickets_done INTEGER, journal_count INTEGER
+);
+CREATE TABLE workstream_tickets (
+  name TEXT, ticket_id TEXT, PRIMARY KEY (name, ticket_id)
+);
+CREATE TABLE journal (
+  name TEXT, n INTEGER, at TEXT, actor TEXT, kind TEXT, title TEXT, entry TEXT, event TEXT PRIMARY KEY
+);
+CREATE INDEX journal_name ON journal(name, n);
 CREATE INDEX comments_ticket ON comments(ticket_id);
 CREATE INDEX events_ticket ON events(ticket_id, at);
 `;
@@ -45,7 +59,26 @@ export function snapshot(t: Tickets, scope: Scope): Database {
   const insS = db.prepare("INSERT OR IGNORE INTO statuses VALUES (?,?,?)");
   const insP = db.prepare("INSERT INTO pins VALUES (?,?,?,?,?)");
   const pins = readPins(t).pins;
+  const ws = new Workstreams(t);
+  let streams: { summary: ReturnType<Workstreams["list"]>[number]; view: ReturnType<Workstreams["get"]> }[];
+  let entries: ReturnType<Workstreams["journal"]>;
+  try {
+    streams = ws.list(scope, true).map((s) => ({ summary: s, view: ws.get(s.name, scope) }));
+    entries = ws.journal(undefined, { last: Infinity }, scope);
+  } finally {
+    ws.close();
+  }
+  const insW = db.prepare(`INSERT INTO workstreams VALUES (${Array(15).fill("?").join(",")})`);
+  const insWT = db.prepare("INSERT OR IGNORE INTO workstream_tickets VALUES (?,?)");
+  const insJ = db.prepare("INSERT OR IGNORE INTO journal VALUES (?,?,?,?,?,?,?,?)");
   db.transaction(() => {
+    for (const { summary: s, view: v } of streams) {
+      insW.run(s.name, s.title, s.status, s.summary, s.shape, v && v.rev !== null ? JSON.stringify(v.state) : null, s.rev,
+        (v?.conflicts ?? []).map((c) => c.path).join(","), v?.created_at || null, v?.created_by || null, s.updated_at, s.updated_by,
+        s.progress.total, s.progress.done, s.journal.count);
+      for (const x of v?.tickets ?? []) insWT.run(s.name, x.id);
+    }
+    for (const e of entries) insJ.run(e.name, e.n, e.at, e.actor, e.kind, e.title, JSON.stringify(e.entry), e.event);
     (t.cfg.statuses ?? []).forEach((s, i) => insS.run(s, i + 1, t.wf.done.includes(s) ? 1 : 0));
     for (const p of pins) insP.run(p.list, p.id, p.note, p.pinned_by, p.pinned_at);
     for (const { ticket: x, log } of all) {

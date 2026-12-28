@@ -1,0 +1,63 @@
+{
+  "description": "A feature or plan delivered in phases: the goal, phases with a status, decisions and why, tests, the documents that matter, next steps.",
+  "check": "warn",
+  "state": {
+    "type": "object",
+    "required": ["goal", "phases", "next"],
+    "properties": {
+      "goal": { "type": "string", "maxLength": 500 },
+      "phases": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["name", "status"],
+          "properties": {
+            "name": { "type": "string" },
+            "status": { "enum": ["todo", "in-progress", "testing", "done", "dropped"] },
+            "after": { "type": "array", "items": { "type": "string" } },
+            "tickets": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      },
+      "decisions": {
+        "type": "object",
+        "additionalProperties": { "type": "object", "required": ["decision", "why"] }
+      },
+      "tests": { "type": "object" },
+      "docs": { "type": "array", "items": { "type": "string" } },
+      "next": { "type": "array", "items": { "type": "string" }, "maxItems": 7 }
+    }
+  },
+  "kinds": {
+    "step": { "required": ["title", "what"] },
+    "decision": { "required": ["title", "chosen", "why"] },
+    "test-run": {
+      "required": ["title", "suite", "passed", "failed"],
+      "properties": { "passed": { "type": "integer" }, "failed": { "type": "integer" } }
+    },
+    "finding": { "required": ["title"] }
+  },
+  "example": {
+    "title": "Authentication: email login, refresh tokens, SSO",
+    "status": "active",
+    "summary": "Email login is done; refresh tokens are in progress.",
+    "shape": "feature",
+    "goal": "Users sign in with email or company SSO; sessions survive restarts.",
+    "phases": {
+      "p1": { "name": "Email login", "status": "done" },
+      "p2": { "name": "Refresh tokens", "status": "in-progress", "tickets": ["20261229-0c1d2e3f"] },
+      "p3": { "name": "SSO (OIDC)", "status": "todo", "after": ["p2"] }
+    },
+    "decisions": {
+      "token-storage": { "decision": "Refresh token in an httpOnly cookie, access token in memory", "why": "Page scripts cannot read either token" }
+    },
+    "tests": { "unit": "src/auth: 84% covered", "e2e": "test/e2e/login: passing" },
+    "docs": ["docs/auth-design.md"],
+    "next": ["Rotate the refresh token on every use", "Write the refresh e2e test"]
+  },
+  "entry_examples": {
+    "step": { "kind": "step", "title": "p1: email login done", "what": "Login form, /api/login, lockout after 5 failed tries", "tests": "12 unit, 3 e2e, all pass", "commit": "9b1c2d3" },
+    "decision": { "kind": "decision", "title": "Refresh token goes in an httpOnly cookie", "options": ["localStorage", "httpOnly cookie"], "chosen": "httpOnly cookie", "why": "Page scripts cannot read it" },
+    "test-run": { "kind": "test-run", "title": "e2e login suite: 41 of 43 pass", "suite": "test/e2e/login", "passed": 41, "failed": 2, "tickets": ["20261230-77aa01bc"] }
+  }
+}

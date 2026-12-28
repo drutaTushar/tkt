@@ -1,0 +1,46 @@
+{
+  "description": "A bug hunt, spike or research question: the question, hypotheses and what ruled them in or out, findings, the conclusion, next steps.",
+  "check": "warn",
+  "state": {
+    "type": "object",
+    "required": ["question", "hypotheses", "next"],
+    "properties": {
+      "question": { "type": "string", "maxLength": 500 },
+      "hypotheses": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["idea", "status"],
+          "properties": {
+            "idea": { "type": "string" },
+            "status": { "enum": ["open", "ruled-out", "confirmed"] },
+            "evidence": { "type": "string" }
+          }
+        }
+      },
+      "findings": { "type": "array", "items": { "type": "string" } },
+      "conclusion": { "type": "string" },
+      "next": { "type": "array", "items": { "type": "string" }, "maxItems": 7 }
+    }
+  },
+  "kinds": {
+    "experiment": { "required": ["title", "tried", "result"] },
+    "finding": { "required": ["title"] }
+  },
+  "example": {
+    "title": "Why do uploads over 5 MB fail in the desktop app?",
+    "status": "active",
+    "summary": "Not the proxy; the WebKit bridge is the main suspect.",
+    "shape": "investigation",
+    "question": "Uploads over 5 MB fail in the desktop app but work in the browser. Why?",
+    "hypotheses": {
+      "proxy-limit": { "idea": "The local proxy caps the body size", "status": "ruled-out", "evidence": "A 50 MB upload through the proxy alone works" },
+      "webkit-bridge": { "idea": "The WebKit bridge breaks on large messages", "status": "open" }
+    },
+    "findings": ["The failure starts between 4 and 5 MB, on Linux and macOS"],
+    "next": ["Send 4.5 MB through the bridge alone", "Try a local HTTP port instead of the bridge"]
+  },
+  "entry_examples": {
+    "experiment": { "kind": "experiment", "title": "50 MB through the proxy alone: works", "tried": "curl a 50 MB file to the proxy", "result": "200, file intact", "rules_out": "proxy-limit" }
+  }
+}

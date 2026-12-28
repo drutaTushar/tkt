@@ -6,6 +6,7 @@ Who should read what:
 - **Everyone:** §1–§5.
 - **Running the web interface (`tkt serve`), or putting it behind a proxy:** §12.
 - **Using tkt from Claude Code (the tkt skill):** §13.
+- **Workstreams and journals:** §14.
 - **Running agents (a factory):** all of it, together with [`factory-contract.md`](factory-contract.md). That contract turns the factory-relevant limits into rules (§3 setup, §7 protocols) and states the measured scale (§11).
 - **Changing tkt:** also the design reasoning in [`ledger-design.md`](ledger-design.md) §10.
 
@@ -172,3 +173,16 @@ Measured numbers and the supported envelope are in the [contract](factory-contra
 | **It assumes the binary is `bin/tkt` at the repository root or `tkt` on `PATH`.** | Elsewhere, Claude has to be told where it is. | Say so in `CLAUDE.md`. |
 | **Its examples use bash** (quoted heredocs for long text). | Untested with other shells and on Windows. | Report problems. |
 | **Written for Claude Code's skill format only.** | Other agent tools may not load it. | Point them at `.claude/skills/tkt/SKILL.md` as plain instructions. |
+
+## 14. Workstreams and journals
+
+| Limitation | What happens | What to do |
+|---|---|---|
+| **A shape checks structure, not truth.** | tkt can require that every phase has a status, never that the status is right. | Review workstreams like any other report an agent writes. |
+| **Journal numbers can repeat across machines.** On one machine they never do. | Two clones appending before they sync both write `#18`. Both entries are kept, ordered by time, and `journal NAME 18` returns both. | None needed; refer to entries by number and title. |
+| **A conflict is per leaf of the state.** | Two machines changing different keys merge cleanly; the same key changed differently is marked conflicted until written again. An array is one leaf: two sessions changing one array conflict across machines, and on one machine the later write replaces the earlier. | Keep collections that change one item at a time as objects keyed by name. Pass `if_rev` when you rewrite an array you read. |
+| **Size limits.** | The state warns above 8 KB and is refused above 64 KB; an entry warns above 4 KB and is refused above 32 KB. | Link to documents instead of copying them. Start a new workstream for a new story. |
+| **Read-only in the web interface.** | People cannot add notes or change a state in the browser. | Ask the agent, or `tkt record`. |
+| **Nothing is deleted.** | Entries cannot be edited or removed; a deleted state key stays in the history. | Correct with a later entry. Never record secrets: workstreams are committed. |
+| **One repository each.** | No workstream spans repositories. | Mention the other repository's workstream by name in the state. |
+| **The MCP server is minimal.** | Two tools, JSON responses only (no streaming, no resources or prompts). Over HTTP it has no authentication beyond `tkt serve`'s: 127.0.0.1 only. | Use the commands when MCP is not needed. |

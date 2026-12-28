@@ -34,9 +34,9 @@ The installer copies `bin/tkt` into your project (and adds it to `.gitignore`), 
 - creates `.tickets/config.yml` (if missing) and `.tickets/templates/` (for your own reports, §10);
 - adds `.view/`, `.live/` and `*.tmp` to `.tickets/.gitignore`;
 - installs three git hooks (`post-checkout`, `post-merge`, `post-rewrite`) that run `tkt sync --quiet`, so the rendered view follows branch switches and pulls. It never overwrites hooks it did not write; if you already have hooks or use `core.hooksPath`, it prints the line to add yourself;
-- installs the Claude Code skill in `.claude/skills/tkt/` (§12). If you have changed your copy, `init` leaves it alone.
+- installs the Claude Code skill in `.claude/skills/tkt/` (§13). If you have changed your copy, `init` leaves it alone.
 
-Then edit `.tickets/config.yml` for your project (§13) and commit it together with `.claude/skills/tkt/`. Every value written to a ticket is checked against it, so `auth`, `Auth` and `auth-module` cannot drift apart.
+Then edit `.tickets/config.yml` for your project (§14) and commit it together with `.claude/skills/tkt/`. Every value written to a ticket is checked against it, so `auth`, `Auth` and `auth-module` cannot drift apart.
 
 ## 3. File tickets
 
@@ -59,7 +59,7 @@ jq -n --arg d "$DESCRIPTION" '{title: "Login fails", component: "Auth", labels: 
 
 **In the browser:** `tkt serve` (§9), then **New ticket**.
 
-**In Claude Code:** ask ("file a bug for this"). With the tkt skill (§12), Claude gathers the details from the conversation, asks only for what it cannot infer, and files the ticket.
+**In Claude Code:** ask ("file a bug for this"). With the tkt skill (§13), Claude gathers the details from the conversation, asks only for what it cannot infer, and files the ticket.
 
 New ticket ids look like `20261208-fb196e04`: the date and 8 random hex digits.
 
@@ -104,7 +104,7 @@ Prefer `--add-label` / `--remove-label`: `--labels` sets the whole list as *you*
 ./bin/tkt claim <ID> --from bob   # takes over bob's claim, only if bob still holds it
 ```
 
-Claiming the same ticket twice is harmless. Which statuses can be claimed, and where claims move them, is set in `workflow` (§13).
+Claiming the same ticket twice is harmless. Which statuses can be claimed, and where claims move them, is set in `workflow` (§14).
 
 ## 6. Branches, worktrees and the live view
 
@@ -194,6 +194,7 @@ Open the printed URL. You get:
 - a **New ticket** form;
 - a **Go to ticket** box in the top bar, on every page: type words of a title or part of an id, then pick a ticket with the arrow keys and Enter, or click it. `/` puts the cursor there;
 - **pins** (§11): a 📌 badge on every pinned ticket, a **Pinned** filter on the board and list, and in the top bar the number of pinned tickets not done yet (click it to list them);
+- **workstreams** (§12): a **Workstreams** page with a card per story (status, summary, tickets' progress, latest journal entry), and a page per workstream: its state drawn whatever its shape, ticket ids shown with their live status, what changed since your last visit highlighted, the state's history, and the journal, newest first, filtered by kind, words and dates. A ticket's page says which workstreams it belongs to and which journal entries mention it, and **Go to** finds workstreams too;
 - a **Live / Branch** switch (§6), and live updates as anyone changes tickets.
 
 The browser tab is titled `tkt - <project name>` (from `project.name` in `.tickets/config.yml`), so you can tell several open boards apart.
@@ -288,19 +289,49 @@ While you work on one thing, others come up: an agent finds a bug and files it, 
 - **In the web interface** each pinned ticket has a 📌 badge with its list (hover for the note; the ticket page shows it), the board and list have a **Pinned** filter, and the top bar shows how many pinned tickets are not done yet: click it to list them. It updates as soon as an agent pins something. The web interface shows pins; pinning and unpinning go through tkt or the agent.
 - **Where they live.** Pins are working memory, not ticket state: they don't change the ticket, its `rev` or its history, and there is nothing to commit. They are kept in `.git/tkt/_tickets.pins.jsonl`, so every worktree of the clone sees the same pins, and `tkt sync --rebuild` keeps them. Other machines and clones don't see them, and deleting `.git/tkt/` (or the clone) loses them. In SQL they are the `pins` table (`tkt schema`).
 
-## 12. Claude Code
+## 12. Workstreams and journals
+
+A ticket is one piece of work; a larger story (a feature in phases, a migration, an investigation) has more: a goal, phases, decisions and why, test plans and results, the tickets that belong to it, what comes next. While an agent works, that context lives in its session and is lost when the session ends. A **workstream** keeps it in the repository: a short **state** (where the story stands now), a **ticket set** (with live progress), and a numbered **journal** (what happened, step by step). Agents write it as they work; you and the next session read it in seconds.
+
+```bash
+./bin/tkt ws                                   # every workstream not done: status, tickets' progress, last update
+./bin/tkt ws auth                              # one: state, tickets, conflicts, latest journal headlines
+./bin/tkt ws auth --section phases.p3          # one part of the state
+./bin/tkt ws auth --log --since 2026-12-27     # what changed in the state
+./bin/tkt journal auth --last 10               # headlines, oldest first
+./bin/tkt journal auth 14..17                  # whole entries
+./bin/tkt journal auth --kind test-run --grep "refresh token" --since 2026-12-01
+./bin/tkt record auth --stdin <<'JSON'         # one write: an entry, a state patch, tickets
+{"entry": {"kind": "step", "title": "p2: refresh tokens done", "commit": "9b1c2d3"},
+ "state": {"phases": {"p2": {"status": "done"}}, "next": ["Start p3: SSO"]}}
+JSON
+./bin/tkt new bug --title "..." --ws auth      # file a ticket and add it to the workstream
+```
+
+**In Claude Code** you don't need the commands: "start a workstream for the auth work", "keep the auth workstream up to date as you go", "where does auth stand?", "what did we decide about token storage?". To make agents keep workstreams without being asked, say so in your `CLAUDE.md` (for example "Every session works on one workstream, named by the user; record each step"). The skill teaches the tool, not when to use it.
+
+- **The state is free-form JSON**, shaped by whoever writes it. Only `title` (required), `status` (one word; `done` and `dropped` hide it from `tkt ws`), `summary` and `shape` are reserved. A write is a JSON merge patch: objects merge, arrays and values replace, `null` deletes. Collections that change one item at a time are best kept as objects keyed by name (`"phases": {"p3": {...}}`), so that two sessions changing different items never conflict.
+- **The journal is append-only.** Each entry gets the next number, also when several sessions write at once. An entry has a `title`, optionally a `kind` (the agent's label for its shape: `step`, `decision`, `test-run`…) and anything else. `tkt journal auth --kinds` lists the kinds in use with their keys. Mistakes are corrected by a later entry.
+- **Shapes** let you standardise workstreams where you want it, without taking the agent's freedom elsewhere. tkt has three built-in starter shapes: `feature` (goal, phases, decisions, tests, docs, next), `investigation` (question, hypotheses, findings, next) and `migration` (from, to, steps, rollback, next): `tkt ws --shapes`, `tkt ws --shape feature`. A workstream follows one when its state says `"shape": "feature"`. Your own go in `.tickets/shapes/<name>.json` and are committed with the repository (a built-in name replaces the built-in; `default.json` applies to every workstream that names no shape). A shape lists required keys and types (JSON Schema), entry kinds, examples, and how strictly tkt checks it: `guide` (shown to agents only), `warn` (problems come back as warnings), or `enforce` (a write that breaks the shape is refused). Keys a shape doesn't name stay free. Shapes exist only in the repository, never in your home directory, so everyone who clones it gets the same rules. The format: `.claude/skills/tkt/reference.md`, "Shapes".
+- **Size.** A workstream is a summary for someone with two minutes, not a document. tkt warns when the state passes 8 KB or an entry 4 KB, and refuses 64 KB / 32 KB. Link to documents, ticket ids and journal entries instead of copying them.
+- **Concurrency.** As with tickets, writes from every session on the machine land and see each other at once (the live view). After histories from two machines merge, a part of the state both changed differently is marked conflicted (`tkt ws auth` lists both values); writing it again resolves it.
+- **Where it lives.** `.tickets/ws/`, as event files like tickets': commit them with the code (`git add .tickets`). In SQL: tables `workstreams`, `workstream_tickets` and `journal` (`tkt schema`). The report `tkt report --template workstreams` lists active workstreams and recent journal entries.
+- **In the web interface** (§9) workstreams are shown, not edited: people steer through the agent.
+- **MCP (optional).** For MCP clients, `tkt mcp` (stdio) and `tkt serve` (`/api/mcp`) offer two tools, `record` and `read`, with the same arguments as the commands. `tkt init` doesn't set this up: add `{"mcpServers": {"tkt": {"command": "bin/tkt", "args": ["mcp"]}}}` to `.mcp.json` if you want it. Claude Code doesn't need it; the skill uses the commands.
+
+## 13. Claude Code
 
 `tkt init` installs a Claude Code **skill** in `.claude/skills/tkt/` (`SKILL.md`, plus `reference.md` with every flag, the JSON shapes and the config keys). Commit it: everyone who works in the repository, and every agent's worktree, then gets it. Claude loads it whenever tickets come up, or when you type `/tkt`.
 
 The skill teaches Claude **the tool**: the commands, conditional writes and exit codes, the live view and branches, committing, and the gotchas and limits (never edit `.tickets/` by hand, `--labels` replaces the whole list, every change bumps `rev`, no lock across machines, and so on). It deliberately does **not** define a workflow: when to claim, what each status means, who works on what and when to commit are up to you. Put those rules in your project's `CLAUDE.md`, or in the instructions your agent factory gives each agent (see the instruction card in [`factory-contract.md`](factory-contract.md) §13). Without such rules, the skill tells Claude to change tickets only when asked, and to ask before committing.
 
-Typical requests: "what's open and critical?", "file a bug for this", "close 20261208-fb196e04", "what happened on the auth ticket?", "weekly report", "pin that", "what's pinned?".
+Typical requests: "what's open and critical?", "file a bug for this", "close 20261208-fb196e04", "what happened on the auth ticket?", "weekly report", "pin that", "what's pinned?", "start a workstream for the auth work", "where does auth stand?".
 
 **Keeping it current.** The skill is built into the binary. After upgrading tkt, run `tkt migrate`: it replaces the skill files with the new version's (review with `git diff .claude/skills/tkt`). If you customise the skill, `init` keeps your copy, but `migrate` replaces it, so keep project-specific rules in `CLAUDE.md` instead.
 
 **Permissions.** The skill does not grant tool permissions, so Claude Code may ask before each `tkt` command. To allow them, add a rule such as `Bash(./bin/tkt:*)` to your Claude Code permission settings.
 
-## 13. Config reference
+## 14. Config reference
 
 `.tickets/config.yml`:
 
@@ -343,7 +374,7 @@ It checks the config itself, every event file, and the current value of every ti
 
 `./bin/tkt config get components` prints one config value; `./bin/tkt config dump` prints it all as JSON.
 
-## 14. How tickets are stored
+## 15. How tickets are stored
 
 ```
 .tickets/
@@ -370,7 +401,7 @@ Reproduced on Chrome Android too.
 
 The current state of a ticket is computed from its events. A small index (`<git dir>/tkt/`, never committed) makes that fast and provides the write lock and the change feed. It is disposable: tkt keeps it in sync automatically, and `tkt sync --rebuild` recreates it. The pins (§11) are kept next to it, in `_tickets.pins.jsonl`: `sync --rebuild` leaves them alone, but deleting the directory loses them.
 
-## 15. Upgrading tkt (and from tkt v1)
+## 16. Upgrading tkt (and from tkt v1)
 
 After replacing the binary with a newer tkt, run `tkt migrate`. It is idempotent and does whatever this version needs:
 - converts tkt v1 ticket files, if any (below);

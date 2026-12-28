@@ -366,6 +366,16 @@ export class Ledger {
     }
   }
 
+  /** A batch recorded as another actor at another time (a server's per-request actor). */
+  batchAs(items: BatchItem[], as: { actor: string; at: number }): Appended[] {
+    this.recordAs = { actor: actorSlug(as.actor), at: as.at };
+    try {
+      return this.batch(items);
+    } finally {
+      this.recordAs = null;
+    }
+  }
+
   /**
    * Append one event to each of several streams, all-or-nothing: every
    * condition is checked before anything is written, and a crash part-way is
@@ -499,6 +509,7 @@ export class Ledger {
       body: normText(draft.body),
     };
     if (draft.bodyIs) ev.bodyIs = draft.bodyIs;
+    if (draft.extra && Object.keys(draft.extra).length) ev.extra = { ...draft.extra };
     return { ev, path: this.pathOf(stream, ev.id) };
   }
 

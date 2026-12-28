@@ -33,6 +33,8 @@ export interface EventDraft {
   /** If given, the body is also the new value of this register field. */
   bodyIs?: string;
   body?: string;
+  /** More frontmatter keys, written as plain strings (a layer's own data, e.g. a journal entry's number). */
+  extra?: Record<string, string>;
 }
 
 export interface LedgerEvent {
@@ -112,6 +114,10 @@ export function validateDraft(d: EventDraft): void {
     if (!KEY_RE.test(d.bodyIs)) throw new Error(`invalid body_is field "${d.bodyIs}"`);
     if (d.set && d.bodyIs in d.set) throw new Error(`${d.bodyIs} is set twice (set and body_is)`);
   }
+  for (const [k, v] of Object.entries(d.extra ?? {})) {
+    if (!KEY_RE.test(k) || KNOWN.has(k)) throw new Error(`invalid extra frontmatter key "${k}"`);
+    if (typeof v !== "string") throw new Error(`${k}: expected a string`);
+  }
 }
 
 // ── Serialize ─────────────────────────────────────────────────────────────
@@ -133,6 +139,7 @@ export function serializeEvent(e: LedgerEvent): string {
   section("add", e.add, list);
   section("remove", e.remove, list);
   if (e.bodyIs) lines.push(`body_is: ${e.bodyIs}`);
+  for (const [k, v] of Object.entries(e.extra ?? {})) if (typeof v === "string" && !KNOWN.has(k)) lines.push(`${k}: ${scalar(v)}`);
   lines.push("---");
   const body = normText(e.body);
   return lines.join("\n") + "\n" + (body ? `\n${body}\n` : "");

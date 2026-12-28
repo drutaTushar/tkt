@@ -4,6 +4,7 @@ import { TktError } from "../errors";
 import { parseFlags } from "../flags";
 import { print, readStdin } from "../out";
 import { Tickets, type NewTicket } from "../tickets";
+import { Workstreams, wsName } from "../ws";
 
 const FIELD_FLAGS = [
   "title", "type", "severity", "priority", "component", "labels", "reporter", "assignee",
@@ -19,13 +20,16 @@ const FIELD_FLAGS = [
  */
 export async function cmdNew(args: string[]) {
   const positionalType = args[0] && !args[0].startsWith("--") ? args[0] : undefined;
-  const flags = parseFlags(positionalType ? args.slice(1) : args, [...FIELD_FLAGS, "json", "stdin"]);
+  const flags = parseFlags(positionalType ? args.slice(1) : args, [...FIELD_FLAGS, "json", "stdin", "ws"]);
   const t = Tickets.open();
 
   let fields: Record<string, string>;
+  let wsFlag = flags.get("ws");
   const given = flags.names().filter((n) => FIELD_FLAGS.includes(n));
   if (flags.has("stdin") || (flags.has("json") && given.length === 0)) {
     const parsed = JSON.parse(await readStdin());
+    if (typeof parsed.ws === "string" && !flags.has("ws")) wsFlag = parsed.ws;
+    delete parsed.ws;
     fields = Object.fromEntries(Object.entries(parsed).map(([k, v]) =>
       [k, v === null || v === undefined ? "" : Array.isArray(v) ? v.join(",") : String(v)]));
   } else if (given.length === 0) {
@@ -34,8 +38,25 @@ export async function cmdNew(args: string[]) {
     fields = Object.fromEntries(given.map((n) => [n.replace(/-/g, "_"), flags.get(n)!]));
   }
 
-  const r = t.create(buildTicket(fields, positionalType, t.cfg, t.actor));
-  print(r, `Created ${r.id}: ${relative(t.root, r.path!)}`);
+  // --ws NAME: check the workstream first, so a typo files nothing.
+  const w = wsFlag !== undefined ? new Workstreams(t) : null;
+  const ws = wsFlag !== undefined ? wsName(wsFlag) : null;
+  try {
+    if (w && ws && w.get(ws)?.rev == null) throw new TktError(`No workstream ${ws} with a state. Workstreams: ${w.list("live", true).filter((x) => x.rev !== null).map((x) => x.name).join(", ") || "none"}.`);
+    const r = t.create(buildTicket(fields, positionalType, t.cfg, t.actor));
+    if (w && ws) {
+      try {
+        w.record(ws, { tickets: { add: [r.id] } });
+      } catch (e: any) {
+        throw new TktError(`Created ${r.id}, but could not add it to workstream ${ws}: ${e.message}
+Retry with: tkt record ${ws} --add-ticket ${r.id}`, e.code ?? 1);
+      }
+    }
+    print(ws ? { ...r, ws } : r, `Created ${r.id}: ${relative(t.root, r.path!)}${ws ? `
+Added to workstream ${ws}` : ""}`);
+  } finally {
+    w?.close();
+  }
 }
 
 export function buildTicket(f: Record<string, string>, positionalType: string | undefined, cfg: TktConfig, actor: string): NewTicket {

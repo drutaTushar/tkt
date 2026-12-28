@@ -4,10 +4,12 @@ import { EXIT, TktError } from "./errors";
 import { parseFlags } from "./flags";
 import type { Conditions } from "./ledger/ledger";
 import { warn } from "./out";
+import { mcpHandle } from "./mcp";
 import { pinLists, pinsPath } from "./pins";
 import { catalog, run } from "./report";
 import { CONTRACT, SCALAR_FIELDS, SET_FIELDS, Tickets, VERSION, fieldOf, type Change, type ListItem } from "./tickets";
 import { ASSETS } from "./web-assets";
+import { Workstreams, type JournalQuery } from "./ws";
 
 // tkt serve (docs/tkt-v2-spec.md §6): the web interface. Listens on
 // 127.0.0.1 only and has no authentication: remote access goes through an
@@ -16,7 +18,7 @@ import { ASSETS } from "./web-assets";
 // Origin checks (cross-site requests), a body limit, and a strict CSP.
 //
 // Routing ignores any path prefix a proxy adds (even one containing "/api/"):
-// the last "/api/meta|events|tickets|reports|pins…" is an API route, embedded assets are
+// the last "/api/meta|events|tickets|reports|pins|ws|journal|mcp…" is an API route, embedded assets are
 // matched by file name, and a path ending in "/" is the page.
 //
 // Theme: --theme, else TKT_THEME, else auto (follow the system). A fixed theme
@@ -26,7 +28,7 @@ import { ASSETS } from "./web-assets";
 
 const MAX_BODY = 1 << 20;
 const THEMES = ["auto", "light", "dark"];
-const API_ROUTE = /^.*\/api\/((?:meta|events|tickets|reports|pins)(?:\/.*)?)$/;
+const API_ROUTE = /^.*\/api\/((?:meta|events|tickets|reports|pins|ws|journal|mcp)(?:\/.*)?)$/;
 
 export async function cmdServe(args: string[]) {
   const flags = parseFlags(args, ["port", "allow-host", "actor-header", "theme"]);
@@ -62,6 +64,7 @@ class App {
   private scanner: ReturnType<typeof setInterval> | null = null;
   private csp: string;
   private page: string;
+  readonly ws: Workstreams;
   private allow: string[];
 
   constructor(private t: Tickets, allowHosts: string[], private actorHeader: string | null, theme: string) {
@@ -72,10 +75,12 @@ class App {
     const name = t.cfg.project?.name?.trim();
     const titled = name ? html.replace("<title>tkt</title>", `<title>tkt - ${escapeHtml(name)}</title>`) : html;
     this.page = theme === "auto" ? titled : titled.replace(/<html\b/i, `<html data-theme="${theme}"`);
+    this.ws = new Workstreams(t);
   }
 
   close() {
     if (this.scanner) clearInterval(this.scanner);
+    this.ws.close();
   }
 
   async handle(req: Request, port: number): Promise<Response> {
@@ -139,6 +144,15 @@ class App {
     if (parts[0] === "meta" && parts.length === 1 && method === "GET") return json(this.meta(actor));
     if (parts[0] === "events" && parts.length === 1 && method === "GET") return this.events(req, url);
     if (parts[0] === "pins" && method === "GET" && parts.length === 1) return json(pinLists(t, scope));
+    if (parts[0] === "ws" && method === "GET") return json(this.wsRoute(parts.slice(1).map(decodeURIComponent), url.searchParams, scope));
+    if (parts[0] === "journal" && method === "GET" && parts.length === 1) return json(this.journalRoute(undefined, url.searchParams, scope));
+    if (parts[0] === "mcp" && parts.length === 1) {
+      if (method !== "POST") return json({ error: "MCP: POST JSON-RPC messages here" }, 405, { allow: "POST" });
+      let msg: unknown;
+      try { msg = JSON.parse(await req.text()); } catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
+      const r = mcpHandle(msg, { t, w: this.ws, actor });
+      return r === null ? new Response(null, { status: 202 }) : json(r);
+    }
     if (parts[0] === "reports" && method === "GET" && parts.length <= 2) {
       if (parts.length === 1) return json(catalog(t));
       const values = Object.fromEntries([...url.searchParams].filter(([k]) => k !== "scope"));
@@ -196,6 +210,34 @@ class App {
     return json({ error: "not found" }, 404);
   }
 
+  /** GET api/ws[?all=1], api/ws/<name>[?log=1&since=T], api/ws/<name>/journal?n&from&to&last&after&since&until&kind&grep&full&count&kinds */
+  private wsRoute(parts: string[], q: URLSearchParams, scope: "live" | "branch"): unknown {
+    const w = this.ws;
+    if (parts.length === 0) return w.list(scope, q.get("all") === "1");
+    const name = parts[0]!;
+    if (parts.length === 1) return q.get("log") === "1" ? w.log(name, scope, q.get("since") ?? undefined) : w.mustGet(name, scope);
+    if (parts.length === 2 && parts[1] === "journal") return this.journalRoute(name, q, scope);
+    throw new TktError("not found", 1);
+  }
+
+  /** Journal entries of one workstream, or (no name) of all: the CLI's options as query parameters. */
+  private journalRoute(name: string | undefined, q: URLSearchParams, scope: "live" | "branch"): unknown {
+    const w = this.ws;
+    if (q.get("kinds") === "1") return w.kinds(name, scope);
+    const jq: JournalQuery = {};
+    for (const k of ["n", "from", "to", "last", "after"] as const) {
+      const v = q.get(k);
+      if (v === null) continue;
+      if (!/^\d+$/.test(v)) throw new TktError(`${k} expects a whole number, got "${v}"`);
+      jq[k] = Number(v);
+    }
+    for (const k of ["since", "until", "kind", "grep"] as const) { const v = q.get(k); if (v) jq[k] = v; }
+    if (q.get("count") === "1") return { count: w.journal(name, { ...jq, last: jq.last ?? Infinity }, scope).length };
+    const full = q.get("full") === "1" || jq.n !== undefined || jq.from !== undefined;
+    return w.journal(name, jq, scope).map((e) => (full ? e : { name: e.name, n: e.n, at: e.at, actor: e.actor, kind: e.kind, title: e.title }));
+  }
+
+
   private actorOf(req: Request): string | null {
     if (!this.actorHeader) return null;
     const v = req.headers.get(this.actorHeader)?.trim();
@@ -234,9 +276,13 @@ class App {
         const pinsFile = pinsPath(t);
         const pinsSig = () => { try { const s = statSync(pinsFile); return `${s.size}:${s.mtimeMs}`; } catch { return ""; } };
         let pins = pinsSig();
+        const wsSig = () => { try { return this.ws.ledger.changes(undefined, 0, undefined, true, false).cursor; } catch { return ""; } };
+        let ws = wsSig();
         const poll = () => {
           const p = pinsSig();
           if (p !== pins) { pins = p; send("event: pins\ndata: {}\n\n"); }
+          const w = wsSig();
+          if (w !== ws) { ws = w; send("event: ws\ndata: {}\n\n"); }
           try {
             for (let more = true; more;) {
               const page = t.ledger.changes(cursor, 500, undefined, false, false); // the shared scanner scans
@@ -287,7 +333,7 @@ class App {
     this.clients += delta;
     if (this.clients > 0 && !this.scanner) {
       this.scanner = setInterval(() => {
-        try { this.t.ledger.refresh(); } catch (e: any) { warn(`scan failed: ${e.message}`); }
+        try { this.t.ledger.refresh(); this.ws.ledger.refresh(); } catch (e: any) { warn(`scan failed: ${e.message}`); }
       }, 1000);
     } else if (this.clients === 0 && this.scanner) {
       clearInterval(this.scanner);
@@ -308,7 +354,7 @@ function errorResponse(e: unknown): Response {
   if (e instanceof TktError) {
     if (e.code === EXIT.CONFLICT) return json({ error: e.message, changes: e.changes ?? [] }, 409);
     if (e.code === EXIT.BUSY) return json({ error: e.message }, 503, { "retry-after": "1" });
-    if (/not found/i.test(e.message)) return json({ error: e.message }, 404);
+    if (/not found/i.test(e.message) || /^No (workstream|shape) /.test(e.message)) return json({ error: e.message }, 404);
     return json({ error: e.message }, e.code === 413 ? 413 : 400);
   }
   return json({ error: `internal error: ${(e as Error)?.message ?? e}` }, 500);

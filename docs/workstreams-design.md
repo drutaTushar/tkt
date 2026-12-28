@@ -1,6 +1,6 @@
 # Workstreams and journals: design
 
-**Status (2026-12-28):** design decided. The open questions are settled (§15), and shapes were added at your request (§4.6).
+**Status (2026-12-28):** built: all seven steps of §14. The open questions are settled (§15), and shapes were added at your request (§4.6). Where the build settled a detail, this text now says what was built. User-facing docs: `user-guide.md` §12, `limitations.md` §14, the skill.
 
 ---
 
@@ -298,7 +298,7 @@ The body is the patch exactly as it was sent: pretty-printed JSON in the order t
 ---
 op: entry
 actor: claude-auth
-n: 17
+n: "17"
 ---
 
 {
@@ -395,7 +395,7 @@ The result, as JSON, or as one line of text:
 
 | Command | Gives |
 |---|---|
-| `tkt journal NAME` | Headlines, newest first: `#n`, time, actor, kind and title. By default it lists the last 20. |
+| `tkt journal NAME` | Headlines, oldest first (like `tkt log`): `#n`, time, actor, kind and title. By default it lists the last 20. |
 | `tkt journal NAME 14` / `14..17` | Those entries in full. |
 | `--last K`, `--after N` | The last K entries; the entries after number N (a cursor). |
 | `--since DATE`, `--until DATE` | By date (local time, as in reports). |
@@ -472,16 +472,16 @@ Two short definitions cost a few hundred tokens of context per session. Tickets 
     - objects become headed sections and key/value lists;
     - an array of similar objects becomes a table;
     - other arrays become bullet lists;
-    - strings are shown as Markdown text;
+    - strings are shown as text (tkt renders no Markdown), with links clickable;
     - every ticket id becomes a chip with its live status and a link;
     - an object that lists tickets gets an "n of m done" bar;
     - conflicted leaves are marked, with their alternatives.
-  - **Changed since your last visit:** the page remembers the last `rev` you saw (in localStorage, like other settings). Sections that have changed since then are highlighted, and each says who changed it and when. **History** shows the patches.
+  - **Changed since your last visit:** the page remembers when the workstream had last changed when you saw it (in localStorage, like other settings). Sections that have changed since then are highlighted, and each says who changed it and when. **History** shows the patches.
   - **Tickets:** the set, with status, priority and severity, done ones last.
-  - **Journal:** newest first, as headlines that expand into the full entry, which is rendered like the state. It can be filtered by kind, by words and by dates, and the filters are kept in the URL.
+  - **Journal:** newest first, as headlines that expand into the full entry, which is rendered like the state. It can be filtered by kind, by words and by dates. `#/ws/<name>/<n>` opens entry n.
 - **Ticket page:** an "In workstreams: auth" line, next to the Pinned line, and the journal entries that list this ticket.
 - **Live:** the server watches the workstream ledger's feed and sends `event: ws`. The pages reload what they show.
-- **API:** `GET api/ws`, `GET api/ws/<name>`, `GET api/ws/<name>/journal?…` with the same options as the CLI. Plus `api/mcp` (§9).
+- **API:** `GET api/ws`, `GET api/ws/<name>` (`?log=1` for the history), `GET api/ws/<name>/journal?…` with the same options as the CLI, and `GET api/journal?…` over every journal (the ticket page's mentions). Plus `api/mcp` (§9).
 - **Read-only** in the first version. People steer through the agent; human notes are §15, Q4.
 
 ## 11. The skill

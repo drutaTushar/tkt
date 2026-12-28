@@ -1,0 +1,49 @@
+{
+  "description": "Moving something from one system or version to another: from, to, steps with a status, how success is verified, how to roll back, next steps.",
+  "check": "warn",
+  "state": {
+    "type": "object",
+    "required": ["from", "to", "steps", "rollback", "next"],
+    "properties": {
+      "from": { "type": "string" },
+      "to": { "type": "string" },
+      "steps": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["name", "status"],
+          "properties": {
+            "name": { "type": "string" },
+            "status": { "enum": ["todo", "in-progress", "done", "rolled-back", "dropped"] }
+          }
+        }
+      },
+      "verification": {},
+      "rollback": { "type": "string" },
+      "next": { "type": "array", "items": { "type": "string" }, "maxItems": 7 }
+    }
+  },
+  "kinds": {
+    "step": { "required": ["title", "what"] },
+    "check": { "required": ["title", "passed"], "properties": { "passed": { "type": "boolean" } } }
+  },
+  "example": {
+    "title": "Move tickets from v1 files to the v2 event ledger",
+    "status": "active",
+    "summary": "Converter done and tested; two of five repositories migrated.",
+    "shape": "migration",
+    "from": "One mutable Markdown file per ticket",
+    "to": "Immutable event files, folded into the current state",
+    "steps": {
+      "converter": { "name": "Write tkt migrate", "status": "done" },
+      "own-repo": { "name": "Migrate this repository", "status": "done" },
+      "others": { "name": "Migrate the other three repositories", "status": "in-progress" }
+    },
+    "verification": "tkt config validate is clean, and the ticket counts match the v1 files",
+    "rollback": "Restore .tickets/ from the backup in .git/tkt/v1-backup/",
+    "next": ["Migrate flowwork", "Delete the v1 backups after a week"]
+  },
+  "entry_examples": {
+    "check": { "kind": "check", "title": "flowwork: 214 tickets before and after", "passed": true }
+  }
+}

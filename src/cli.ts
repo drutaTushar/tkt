@@ -11,6 +11,8 @@ import { cmdSchema } from "./commands/schema";
 import { cmdLog, cmdQuery, cmdShow } from "./commands/show";
 import { cmdSync } from "./commands/sync";
 import { cmdClaim, cmdComment, cmdRelease, cmdUpdate } from "./commands/update";
+import { cmdJournal, cmdRecord, cmdWs } from "./commands/ws";
+import { cmdMcp } from "./mcp";
 import { cmdServe } from "./serve";
 import { TktError } from "./errors";
 import { LIVE_SCHEMA } from "./ledger/ledger";
@@ -26,6 +28,7 @@ Commands:
   init                          Set up .tickets/, git hooks and the Claude Code skill (.claude/skills/tkt); safe to rerun
   new [type] --title "..."      File a ticket: --severity Major --component Auth --labels a,b --depends-on <ID>,...
   new [type] --stdin            Read the fields as a JSON object from stdin
+  new ... --ws NAME             ...and add the new ticket to workstream NAME
   list [filters]                --status a,b --severity --priority --component --type --assignee --reporter --env --label
                                 --assignee "" (unassigned)  --ready  --conflicted  --unmerged  --branch
   show <ID> [--branch]          The ticket: fields, conflicts, unmerged changes, description, comments
@@ -42,6 +45,15 @@ Commands:
   unpin <ID>... | --done        Unpin, from every list or --from LIST; --done: the pinned tickets now done
   pins [LIST]                   Pinned tickets by list, latest first, with status and note (not committed:
                                 pins are kept on this machine, for every worktree of the clone)
+  ws [NAME]                     Workstreams: a story's summary state, its tickets' progress, its journal
+                                (committed). No name: the list (--all: also done). --section PATH, --log [--since T]
+  ws --shapes | --shape NAME    Shapes: optional standards (built-in, or .tickets/shapes/NAME.json)
+  journal [NAME] [N | N..M]     Journal entries, oldest first, as headlines (--full: whole entries):
+                                --last K --after N --since DATE --until DATE --kind K --grep "words" --count --kinds
+  record NAME --stdin           One write: {"state": <JSON merge patch>, "entry": {"title": ...},
+                                "tickets": {"add": [...], "remove": [...]}, "if_rev": N}  (or JSON as an argument;
+                                --add-ticket ID --remove-ticket ID)
+  mcp                           MCP server on stdio for workstreams (tools: record, read); opt-in in .mcp.json
   changes [--since <cursor>]    Change feed (--wait <seconds> --ticket <ID> --limit N)
   sync [--rebuild]              Refresh the live index now (normally automatic); --rebuild starts it over
   query <sql> [--branch]        Read-only SQL over a snapshot of the tickets (see: tkt schema)
@@ -84,6 +96,10 @@ try {
     case "pin":     cmdPin(args); break;
     case "unpin":   cmdUnpin(args); break;
     case "pins":    cmdPins(args); break;
+    case "ws":      cmdWs(args); break;
+    case "journal": cmdJournal(args); break;
+    case "record":  await cmdRecord(args); break;
+    case "mcp":     await cmdMcp(args); break;
     case "changes": await cmdChanges(args); break;
     case "sync":    cmdSync(args); break;
     case "query":   cmdQuery(args); break;

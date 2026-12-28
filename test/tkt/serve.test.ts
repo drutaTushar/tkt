@@ -154,7 +154,7 @@ describe("tkt serve", () => {
     await ok(r, ["update", id, "--status", "closed"]);
     const { url } = await serve(r);
     const list = await (await fetch(`${url}proxy/8080/api/reports`)).json();
-    expect(list.map((x: any) => x.template)).toEqual(["activity", "summary", "weekly", "component"]);
+    expect(list.map((x: any) => x.template)).toEqual(["activity", "summary", "weekly", "component", "workstreams"]);
     const res = await fetch(`${url}api/reports/activity?by=week&last=2&scope=live`);
     expect(res.status).toBe(200);
     const web = await res.json();
@@ -166,7 +166,7 @@ describe("tkt serve", () => {
     for (const [path, status, error] of [
       ["component", 400, `Report "component" needs --component <value>.`],
       ["activity?by=month", 400, `--by expects day or week, got "month"`],
-      ["nope", 404, `Template "nope" not found. Available: activity, summary, weekly, component`],
+      ["nope", 404, `Template "nope" not found. Available: activity, summary, weekly, component, workstreams`],
     ] as const) {
       const x = await fetch(`${url}api/reports/${path}`);
       expect(x.status).toBe(status);
@@ -200,6 +200,49 @@ describe("tkt serve", () => {
     expect(web).toMatchObject([{ list: "later", tickets: [{ id, note: "why", pinned_by: "agent-1", done: false }] }]);
     expect((await send(`${url}api/pins`, "POST", {})).status).toBe(404); // the web interface only shows pins
   }, 20_000);
+
+  test("workstreams: api/ws gives what tkt ws gives; api/journal; the event stream says when they change; MCP over HTTP", async () => {
+    const r = project();
+    const id = await newTicket(r);
+    const { url } = await serve(r, ["--actor-header", "X-Remote-User"]);
+    expect(await (await fetch(`${url}api/ws`)).json()).toEqual([]);
+    const res = await fetch(`${url}api/events`);
+    const reader = res.body!.getReader();
+    let buf = "";
+    const until = async (pred: (s: string) => boolean, ms = 8000) => {
+      const end = Date.now() + ms;
+      while (!pred(buf) && Date.now() < end) {
+        const chunk = await Promise.race([reader.read(), Bun.sleep(end - Date.now()).then(() => null)]);
+        if (chunk && chunk.value) buf += new TextDecoder().decode(chunk.value);
+      }
+      return pred(buf);
+    };
+    await until((s) => s.includes("retry:"));
+    await ok(r, ["record", "auth", "--stdin"], { stdin: JSON.stringify({ state: { title: "Auth", next: [`fix ${id}`] }, entry: { title: `found ${id}`, kind: "finding" }, tickets: { add: [id] } }) });
+    expect(await until((s) => s.includes("event: ws"))).toBe(true);
+    reader.cancel();
+
+    expect(await (await fetch(`${url}proxy/8080/api/ws`)).json()).toEqual(await ok(r, ["ws"]));
+    const view = await (await fetch(`${url}api/ws/auth`)).json();
+    expect(view).toEqual(await ok(r, ["ws", "auth"]));
+    expect(view.tickets.map((x: any) => x.id)).toEqual([id]);
+    expect(await (await fetch(`${url}api/ws/auth/journal?kind=finding`)).json()).toEqual(await ok(r, ["journal", "auth", "--kind", "finding"]));
+    expect((await (await fetch(`${url}api/ws/auth/journal?n=1`)).json())[0].entry.kind).toBe("finding");
+    expect((await (await fetch(`${url}api/journal?grep=${id}`)).json()).map((e: any) => [e.name, e.n])).toEqual([["auth", 1]]);
+    expect((await (await fetch(`${url}api/ws/auth?log=1`)).json()).length).toBe(1);
+    expect((await fetch(`${url}api/ws/nope`)).status).toBe(404);
+    expect((await send(`${url}api/ws/auth`, "POST", {})).status).toBe(404); // the web interface only shows workstreams
+
+    // MCP over HTTP: JSON-RPC in, JSON out; notifications get 202; writes are the proxy's user.
+    const rpc = (body: unknown) => send(`${url}api/mcp`, "POST", body, { "x-remote-user": "Dana Lee", accept: "application/json, text/event-stream" });
+    const init = await (await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } })).json();
+    expect(init.result.protocolVersion).toBe("2025-03-26");
+    expect((await rpc({ jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202);
+    const call = await (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "record", arguments: { name: "auth", entry: { title: "from mcp" } } } })).json();
+    expect(JSON.parse(call.result.content[0].text)).toMatchObject({ n: 2 });
+    expect((await ok(r, ["journal", "auth", "2"]))[0].actor).toBe("dana_lee");
+    expect((await fetch(`${url}api/mcp`)).status).toBe(405);
+  }, 30_000);
 
   test("--actor-header: writes are recorded as the proxy's user; without the header, as the server", async () => {
     const r = project();

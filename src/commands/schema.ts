@@ -43,6 +43,10 @@ Workflow: claimable ${v(wf.claimable)} → claim sets ${wf.claimed}; release set
 - Comments are events too; \`comments\` lists the ones with a body.
 - \`statuses\` is the config's list in order; done = 1 for workflow.done.
 - \`pins\` holds the pinned tickets of every list (\`tkt pins\`): join \`pins.ticket_id\` to \`tickets.id\`.
+- \`workstreams\` holds every workstream (\`tkt ws\`); \`state\` is its JSON document (NULL for a journal-only
+  name), \`conflicts\` the conflicted paths. \`workstream_tickets\` joins workstreams to \`tickets.id\`.
+- \`journal\` holds every journal entry (\`tkt journal\`): \`n\` is its number in that journal, \`entry\` the
+  JSON object: \`json_extract(entry, '$.failed')\`.
 - \`at\` is UTC: \`date(at, 'localtime')\` gives the local day, \`json_extract(sets, '$.status')\`
   the status an event set.
 - For programs, prefer \`--json\` on list/show/log/changes: those shapes are
@@ -57,6 +61,8 @@ SELECT id, title, severity, component, assignee FROM tickets WHERE status = 'ope
 SELECT actor, op, COUNT(*) AS n FROM events WHERE at >= date('now', '-7 days') GROUP BY actor, op ORDER BY n DESC;
 -- Tickets whose changes are not merged here yet
 SELECT id, title, branches FROM tickets WHERE unmerged = 1;
+-- Journal entries of one workstream that report failures
+SELECT n, title FROM journal WHERE name = 'auth' AND json_extract(entry, '$.failed') > 0;
 \`\`\`
 
 ## Current data

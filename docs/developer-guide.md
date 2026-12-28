@@ -44,13 +44,17 @@ src/
   snapshot.ts             In-memory SQLite snapshot for query and report
   report.ts               Report templates (built-in and the project's): parameters, sections, run → JSON + Markdown
   pins.ts                 Pins: the append-only pins file next to the live index; read (fold), write, lists
+  ws.ts                   Workstreams: a second ledger at .tickets/ws/; the state fold, journals, record, shapes
+  shapes/                 The built-in starter shapes (feature, investigation, migration), embedded in the binary
+  mcp.ts                  MCP: the two tools (record, read), JSON-RPC handling, tkt mcp (stdio)
   reports/                The built-in report templates (<name>.sql + <name>.md), embedded in the binary
   serve.ts                tkt serve: HTTP API, server-sent events, security checks
   web-assets.ts           Embeds web/dist/* in the binary
   skill.ts                Embeds the Claude Code skill; install (init), update and retire v1 commands (migrate)
   markdown.ts, schema.ts  v1 ticket parser, kept only for tkt migrate
   commands/               One file per command (init, new, list, show+log+query, update+comment+claim+release,
-                          changes, sync, report, pins (pin+unpin+pins), config, schema, migrate)
+                          changes, sync, report, pins (pin+unpin+pins), ws (ws+journal+record), config,
+                          schema, migrate)
   ledger/
     ledger.ts             Ledger: live store, scan, fold cache, append, conditions, feed, branches
     event.ts              Event file format, ids, shards, validation
@@ -140,6 +144,17 @@ See `ledger-design.md` for why it is built this way, and the alternatives that w
 
 Pins are working memory, not ticket state, so they are not in the ledger: pinning must not bump a ticket's rev (that would fail other agents' `--if-rev` writes), add event files or need a commit. They are one append-only JSONL file next to the live index, `<git-common-dir>/tkt/<ledger>.pins.jsonl` (`pinsPath()`): shared by the worktrees of a clone, untouched by `sync --rebuild`, which only empties the database. Each line is `{at, actor, op: pin|unpin, list, id, note?}`; `readPins()` folds them, the last line per (list, ticket) winning, a re-pin keeping the first `pinned_at` and `pinned_by` and changing the note only when it has one. A command appends all its lines in one `appendFileSync`, so concurrent writers never interleave and need no lock. `pinLists()` joins the pins with the list items of a scope (the shape of `tkt pins --json` and `GET api/pins`); the snapshot gets a `pins` table. The server's event stream sends `event: pins` when the file's size or mtime changes.
 
+### Workstreams (`ws.ts`)
+
+Design and reasoning: `docs/workstreams-design.md`. Workstreams use a second `Ledger` rooted at `.tickets/ws/` (its own live store, `_tickets_ws.db`, lock and feed), so ticket revs and the ticket feed are untouched. Per workstream there are two streams: `s.<name>` (the state) and `j.<name>` (the journal).
+
+- **State events** carry a JSON merge patch in the body (`body_is: replace`), and the ticket set as the ledger's `add`/`remove` on `tickets`. `foldState()` turns a stream's events into the document: every leaf (a scalar or an array) at a path is a register; a `set` or `null` at a path supersedes earlier ops at or below it, and an object at a path supersedes an earlier scalar at exactly that path. Surviving ops are applied in fold order; keys keep the order they first appeared in. Conflicts are several surviving non-null values at one path, or a scalar next to a concurrent object below it. Deletes never conflict (observed-remove: a concurrent write wins). `test/ws-fold.test.ts` checks it against random DAGs.
+- **Journal events** are `op: entry` with the entry as pretty JSON in the body and the number in the frontmatter (`n: "17"`, the ledger's string `extra`). The next number is the live view's highest plus one, written conditional on the journal stream's rev, retried up to 10 times; across machines numbers can repeat.
+- **`record()`** validates the request and the ticket ids, folds the state with the patch as a draft event to check the title, status, sizes and the shape, then writes the entry and the state in one `ledger.batch()` (all or nothing; `batchAs` when the server records another actor). A request that changes nothing writes nothing, but a mismatched `if_rev` is still refused.
+- **Shapes** are JSON files: the built-ins in `src/shapes/` (imported `with { type: "text" }`), replaced by a project's `.tickets/shapes/<name>.json`; `default.json` applies when the state names none. `checkSchema()` implements the JSON Schema subset listed in the skill's reference. The check runs on the state after the patch and on each new entry by kind; `enforce` throws with every problem, `warn` returns them as warnings. An unknown shape is an error only in the write that sets `shape`.
+- **Reads:** `list()`, `get()` (state, sections with who changed them last, conflicts, tickets joined with their live status, the last journal headlines, shape problems), `log()`, `journal()` (headlines or full entries; selectors n, range, last, after, since/until, kind, grep, count, kinds), `shapes()`/`shape()`. The snapshot gets `workstreams`, `workstream_tickets` and `journal` tables; `sync` refreshes or rebuilds the ws ledger too.
+- **MCP** (`mcp.ts`): `mcpHandle()` answers `initialize`, `ping`, `tools/list` and `tools/call` (a `TktError` becomes `isError: true`), batches and notifications; `tkt mcp` reads newline-delimited JSON-RPC on stdin, and `tkt serve` passes `POST api/mcp` bodies to the same function.
+
 ## 6. Rendered view and hooks (`view.ts`, `commands/init.ts`)
 
 After every change the process notices (`onChange`), `renderTickets()` rewrites `.tickets/.view/<id>.md` in **every** worktree, each with its own "not merged here" section. It then compares revs and renders again anything that moved meanwhile (up to five rounds), so a concurrent writer cannot leave a stale file behind. Writes are atomic and skipped when only `rendered_at` would change. A failure never fails the command; it prints a warning that suggests `tkt sync`.
@@ -154,10 +169,10 @@ A report template is `<name>.sql` (`-- @param:` lines, then queries introduced b
 
 ## 8. The server and the web UI (`serve.ts`, `web/`)
 
-- **Routing** ignores any proxy prefix: the last `/api/meta|events|tickets|reports|pins…` in the path is an API route; otherwise the last path segment names an embedded asset, and a path ending in `/` is the page.
+- **Routing** ignores any proxy prefix: the last `/api/meta|events|tickets|reports|pins|ws|journal|mcp…` in the path is an API route; otherwise the last path segment names an embedded asset, and a path ending in `/` is the page.
 - **Security** (spec §6.2): bound to 127.0.0.1; `Host` allowlist (DNS rebinding); `Origin` check on writes; writes must be `application/json` (415 otherwise), which forces a CORS preflight that is never answered; 1 MiB body limit; strict CSP whose `script-src` includes the sha256 of the page's one inline script, computed at startup.
 - **Errors → HTTP:** `TktError` code 3 → 409 `{error, changes}`; 5 → 503 with `Retry-After: 1`; "not found" → 404; anything else → 400.
-- **Events:** each SSE client polls the feed every 250 ms without scanning; one shared timer runs a ledger scan every second while any client is connected, so changes from other processes and worktrees appear within about a second. Heartbeat every 5 s (Bun closes idle connections after 10 s). Each poll also stats the pins file and sends `event: pins` when it changed; the page then refetches `api/pins`.
+- **Events:** each SSE client polls the feed every 250 ms without scanning; one shared timer runs a ledger scan every second while any client is connected, so changes from other processes and worktrees appear within about a second. Heartbeat every 5 s (Bun closes idle connections after 10 s). Each poll also stats the pins file and sends `event: pins` when it changed; the page then refetches `api/pins`. Likewise `event: ws` when the workstream ledger's cursor moved; the scan timer refreshes that ledger too.
 - **Themes** (`web/style.css`): every colour is a variable defined once as `light-dark(light, dark)`, and `color-scheme` chooses: `light dark` by default (the system's setting), fixed by `data-theme` on `<html>`, which the server sets for `--theme`/`TKT_THEME` `light` or `dark`. The CSP hashes only the inline script, so this needs no CSP change. Bun's CSS build compiles `light-dark()` for older browsers. Add new colours as variables; take dark values from minirex's palette.
 - **The UI** (`web/app.tsx`) is one React file with hash routing and relative URLs. Ticket text is only ever rendered as text. List refreshes are coalesced (never more than one in flight, cannot be starved by a stream of events), and only the newest response is applied.
 - **Build:** `scripts/build-web.ts` runs `Bun.build` on `web/index.html` into `web/dist/index.{html,js,css}` plus `icon.svg`; `src/web-assets.ts` imports them `with { type: "file" }`, which embeds them in the compiled binary. `bunfig.toml` preloads the build script for `bun test`, so it rebuilds `web/dist` when a source is newer. Do not use Bun's HTML-import routes or pass the HTML to `--compile`: both produce absolute asset URLs that break behind a path prefix (spec §6.5).
