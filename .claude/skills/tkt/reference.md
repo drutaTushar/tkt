@@ -196,7 +196,7 @@ Report templates: a project's own go in `.tickets/templates/` (a name of a built
   }
   ```
 
-  - `sections.<top-level key>`: `view` is `steps` (items with a status, as a progress line), `list` (one line per item), `table`, `checklist`, `bullets`, `links`, `fields` (labelled rows) or `text`; `title` and `status` name the item keys used as the headline and the status; `place` is `main` or `side` (the dashboard's columns). Listed sections come first, in this order. `view` and `place` apply to the Dashboard view; the rest also to Tables and Outline.
+  - `sections.<top-level key>` (`{}` to set only its place in the order): `view` is `steps` (items with a status, as a progress line), `list` (one line per item), `table`, `checklist`, `bullets`, `links`, `fields` (labelled rows) or `text`; `title` and `status` name the item keys used as the headline and the status; `place` is `main` or `side` (the dashboard's columns). Listed sections come first, in this order. `view` and `place` apply to the Dashboard view; the rest also to Tables and Outline.
   - `statuses`: extra status words and their colour: `done` (green), `active` (blue), `todo` (grey), `waiting` (amber), `failed` (red), `dropped` (struck through). Without it, common words (done, in-progress, blocked, …) and the config's done statuses are coloured already.
   - `kinds`: a colour per journal kind: `blue`, `purple`, `green`, `amber`, `red`, `grey`, `teal`, `pink`.
   - An unknown key or value makes the shape invalid (`tkt ws --shape NAME` says what is wrong), so a typo never silently does nothing.

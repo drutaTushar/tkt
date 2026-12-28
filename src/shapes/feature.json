@@ -39,6 +39,7 @@
   },
   "display": {
     "sections": {
+      "goal": {},
       "phases": { "view": "steps", "title": "name", "status": "status" },
       "decisions": { "view": "list", "title": "decision" },
       "next": { "view": "checklist", "place": "side" },

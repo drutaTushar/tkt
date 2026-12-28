@@ -1082,7 +1082,7 @@ function WsDashboard({ v, sections, section, tickets, conflicts }: {
   const tones = phases ? phaseTones(phases[1], tone, hintOf(phases[0])) : [];
   const tests = roles.filter(([, , r]) => r === "tests").map(([, x]) => failingIn(x)).reduce((a, b) => ({ failing: a.failing + b.failing, suites: a.suites + b.suites }), { failing: 0, suites: 0 });
   const next = roles.find(([, , r]) => r === "next");
-  const goal = roles.find(([k, x, r]) => r === "goal" && !hintOf(k) && typeof x === "string");
+  const goal = roles.find(([k, x, r]) => r === "goal" && !hintOf(k)?.view && typeof x === "string");
   const risks = roles.filter(([, , r]) => r === "risks").reduce((n, [, x]) => n + (Array.isArray(x) ? x.length : isPlain(x) ? Object.keys(x).length : x ? 1 : 0), 0);
   const rest = roles.filter(([k]) => k !== goal?.[0]);
   const body = ([k, x]: readonly [string, unknown, Role]) => section(k, x, <HintedBody k={k} x={x} hint={hintOf(k)} conflicts={conflicts} />);
