@@ -185,4 +185,6 @@ Measured numbers and the supported envelope are in the [contract](factory-contra
 | **Read-only in the web interface.** | People cannot add notes or change a state in the browser. | Ask the agent, or `tkt record`. |
 | **Nothing is deleted.** | Entries cannot be edited or removed; a deleted state key stays in the history. | Correct with a later entry. Never record secrets: workstreams are committed. |
 | **One repository each.** | No workstream spans repositories. | Mention the other repository's workstream by name in the state. |
+| **The page guesses what a free-form state means.** | Any string that is exactly a status word (open, done, blocked…) becomes a coloured pill, wherever it appears; "41/43" counts as a test result only inside a tests section. A guess can be wrong. | Give the shape a `display` block, or use the Generic rendering. |
+| **The new renderings read whole journal entries,** up to the last 500, to show results and a preview line. | A long journal makes the page load more. | Filter the journal; a server-side preview is a possible addition. |
 | **The MCP server is minimal.** | Two tools, JSON responses only (no streaming, no resources or prompts). Over HTTP it has no authentication beyond `tkt serve`'s: 127.0.0.1 only. | Use the commands when MCP is not needed. |

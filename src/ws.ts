@@ -53,7 +53,7 @@ export interface WsView {
   title: string;
   status: string;
   summary: string;
-  shape: { name: string; check: Check } | null;
+  shape: { name: string; check: Check; display?: Display } | null;
   state: Obj;
   rev: number | null;
   created_at: string;
@@ -91,7 +91,64 @@ export interface JournalQuery {
 }
 
 export type Check = "guide" | "warn" | "enforce";
-export interface Shape { name: string; source: "built-in" | "project"; description: string; check: Check; state?: Schema; kinds?: Record<string, Schema>; example?: Obj; entry_examples?: Record<string, Obj>; file: Obj }
+export interface Shape { name: string; source: "built-in" | "project"; description: string; check: Check; state?: Schema; kinds?: Record<string, Schema>; example?: Obj; entry_examples?: Record<string, Obj>; display?: Display; file: Obj }
+
+/**
+ * How the web page draws workstreams that follow a shape. Every hint is optional; the page's own
+ * heuristics fill whatever a shape leaves out. Checked when the shape is loaded.
+ */
+export interface Display {
+  /** Per top-level key of the state, in the order the page shows them (keys not listed follow). */
+  sections?: Record<string, { view?: DisplayView; title?: string; status?: string; place?: "main" | "side" }>;
+  /** Extra status words and their colour: done (green), active (blue), todo (grey), waiting (amber), failed (red), dropped (struck through). */
+  statuses?: Record<string, DisplayTone>;
+  /** A colour per journal kind. */
+  kinds?: Record<string, DisplayColor>;
+}
+export const DISPLAY_VIEWS = ["steps", "list", "table", "checklist", "bullets", "links", "fields", "text"] as const;
+export const DISPLAY_TONES = ["done", "active", "todo", "waiting", "failed", "dropped"] as const;
+export const DISPLAY_COLORS = ["blue", "purple", "green", "amber", "red", "grey", "teal", "pink"] as const;
+export type DisplayView = (typeof DISPLAY_VIEWS)[number];
+export type DisplayTone = (typeof DISPLAY_TONES)[number];
+export type DisplayColor = (typeof DISPLAY_COLORS)[number];
+
+/** The display block of a shape file, checked: an error names the first thing wrong. */
+function displayOf(raw: Json | undefined, where: string): Display {
+  const bad = (what: string) => new TktError(`${where}: display${what}`);
+  const oneOf = (v: unknown, allowed: readonly string[], at: string) => {
+    if (typeof v !== "string" || !allowed.includes(v)) throw bad(`${at} must be one of ${allowed.join(", ")}, not ${JSON.stringify(v)}.`);
+  };
+  const keys = (o: Obj, allowed: string[], at: string) => {
+    for (const k of Object.keys(o)) if (!allowed.includes(k)) throw bad(`${at}: unknown key "${k}" (known: ${allowed.join(", ")}).`);
+  };
+  if (!isObj(raw)) throw bad(" must be an object.");
+  keys(raw, ["sections", "statuses", "kinds"], "");
+  const out: Display = {};
+  if (raw.sections !== undefined) {
+    if (!isObj(raw.sections)) throw bad(".sections must map each top-level key of the state to its hints.");
+    out.sections = {};
+    for (const [k, h] of Object.entries(raw.sections)) {
+      const at = `.sections.${k}`;
+      if (!isObj(h)) throw bad(`${at} must be an object.`);
+      keys(h, ["view", "title", "status", "place"], at);
+      if (h.view !== undefined) oneOf(h.view, DISPLAY_VIEWS, `${at}.view`);
+      if (h.place !== undefined) oneOf(h.place, ["main", "side"], `${at}.place`);
+      for (const f of ["title", "status"] as const) if (h[f] !== undefined && typeof h[f] !== "string") throw bad(`${at}.${f} must name a key of the section's items.`);
+      out.sections[k] = h as NonNullable<Display["sections"]>[string];
+    }
+  }
+  if (raw.statuses !== undefined) {
+    if (!isObj(raw.statuses)) throw bad(".statuses must map status words to a colour name.");
+    for (const [k, v] of Object.entries(raw.statuses)) oneOf(v, DISPLAY_TONES, `.statuses.${k}`);
+    out.statuses = raw.statuses as Display["statuses"];
+  }
+  if (raw.kinds !== undefined) {
+    if (!isObj(raw.kinds)) throw bad(".kinds must map journal kinds to a colour.");
+    for (const [k, v] of Object.entries(raw.kinds)) oneOf(v, DISPLAY_COLORS, `.kinds.${k}`);
+    out.kinds = raw.kinds as Display["kinds"];
+  }
+  return out;
+}
 export interface ShapeInfo { name: string; source: Shape["source"]; check: Check; description: string; kinds: string[] }
 type Schema = { [k: string]: any } | boolean;
 
@@ -167,7 +224,7 @@ export class Workstreams {
     const problems = shape && shape.check !== "guide" && st ? checkSchema(shape.state, state, "") : [];
     return {
       name, scope, title: str(state.title), status: str(state.status), summary: str(state.summary),
-      shape: shape ? { name: shape.name, check: shape.check } : null,
+      shape: shape ? { name: shape.name, check: shape.check, ...(shape.display ? { display: shape.display } : {}) } : null,
       state, rev: s ? s.rev : null,
       created_at: st?.created.at ?? "", created_by: st?.created.by ?? "",
       updated_at: st?.updated.at ?? "", updated_by: st?.updated.by ?? "",
@@ -390,11 +447,13 @@ export class Workstreams {
     if (!["guide", "warn", "enforce"].includes(check)) throw new TktError(`${where}: "check" must be guide, warn or enforce, not ${JSON.stringify(raw.check)}.`);
     if (raw.state !== undefined && !isObj(raw.state) && typeof raw.state !== "boolean") throw new TktError(`${where}: "state" must be a JSON Schema object.`);
     if (raw.kinds !== undefined && !isObj(raw.kinds)) throw new TktError(`${where}: "kinds" must map each kind to a JSON Schema object.`);
+    const display = raw.display !== undefined ? displayOf(raw.display, where) : undefined;
     const r = raw as Record<string, any>;
     return {
       name: n, source, description: typeof r.description === "string" ? r.description : "", check,
       ...(r.state !== undefined ? { state: r.state as Schema } : {}), ...(r.kinds !== undefined ? { kinds: r.kinds as Record<string, Schema> } : {}),
       ...(isObj(r.example) ? { example: r.example as Obj } : {}), ...(isObj(r.entry_examples) ? { entry_examples: r.entry_examples as Record<string, Obj> } : {}),
+      ...(display ? { display } : {}),
       file: r as Obj,
     };
   }

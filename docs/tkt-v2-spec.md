@@ -215,7 +215,13 @@ All routing is in the URL hash (`#/…`), so the server never needs to know the 
 - **Workstream `#/ws/<name>`** (`#/ws/<name>/<n>` opens entry n):
   - Title, status, summary, rev and shape; conflicts, shape problems and size warnings as notices.
   - The ticket set as a table with live status, and a progress bar.
-  - Each top-level key of the state as a section, drawn by the form of its value, whatever the shape: objects as labelled rows, arrays of flat objects as tables, short lists inline. Every ticket id in any string is a chip with the ticket's live status; an object listing several tickets shows "n of m done". Conflicted leaves are marked.
+  - Each top-level key of the state as a section, in one of four renderings switched at the top right and remembered in `localStorage`:
+    - **Dashboard** (the default): tiles for the status, the phases (one coloured segment each), tickets done, tests passing or failing, blockers and the next step; then a main column (phases, decisions, everything else) and a side column (next, tests, blockers, questions, docs).
+    - **Tables**: each set of like objects as a table, one row per item, coloured by its status.
+    - **Outline**: one line per item (status, headline, short fields) with longer fields beneath; items with a status as a progress line.
+    - **Generic**: objects as labelled rows, arrays of flat objects as tables, short lists inline, no guessing.
+  - The first three guess what each part is (`web/ws-render.ts`): status words as coloured pills, test results ("176 pass, 0 fail", `{passed, failed}`) as ✓/✗ badges, coverage as a meter, paths, hashes and links in monospace. A shape's `display` block overrides the guesses: a view, headline key, status key and column per section, extra status words, a colour per journal kind.
+  - Every ticket id in any string is a chip with the ticket's live status; a section listing several tickets shows "n of m done". Conflicted leaves are marked.
   - Sections changed since your last visit (kept per workstream in `localStorage`) are highlighted.
   - The state's history (`?log=1`), loaded when opened.
   - The journal, newest first: headlines that open into the whole entry, filtered by words, kind and dates.

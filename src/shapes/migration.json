@@ -27,6 +27,17 @@
     "step": { "required": ["title", "what"] },
     "check": { "required": ["title", "passed"], "properties": { "passed": { "type": "boolean" } } }
   },
+  "display": {
+    "sections": {
+      "from": { "view": "text" },
+      "to": { "view": "text" },
+      "steps": { "view": "steps", "title": "name", "status": "status" },
+      "next": { "view": "checklist", "place": "side" },
+      "rollback": { "view": "text", "place": "side" }
+    },
+    "statuses": { "rolled-back": "waiting" },
+    "kinds": { "step": "blue", "check": "green" }
+  },
   "example": {
     "title": "Move tickets from v1 files to the v2 event ledger",
     "status": "active",

@@ -116,7 +116,7 @@ Ignore fields you don't know; new ones may be added.
 
 **Workstream list** (`ws --json`, an array, most recently changed first): `[ { "name", "title", "status", "summary", "shape", "rev", "updated_at", "updated_by", "progress": { "total", "done", "not_done", "by_status" }, "journal": { "count", "last": <headline> | null }, "state_bytes", "conflicts": <count>, "tickets": [ids] } ]`. A journal without a state appears with `"rev": null`.
 
-**Workstream** (`ws <name> --json`): `{ "name", "scope", "title", "status", "summary", "shape": { "name", "check" } | null, "state": { ... }, "rev", "created_at", "created_by", "updated_at", "updated_by", "sections": { "<top-level key>": { "at", "by", "event" } }, "conflicts": [ { "path", "values": [ { "value", "by", "at", "event" } ] } ], "tickets": [ { "id", "title", "status", "severity", "priority", "assignee", "done", "found" } ], "progress", "journal": { "count", "last": [headlines, oldest first] }, "state_bytes", "shape_problems": [text], "warnings": [text] }`. `state` is the current document, every conflicted leaf showing its latest value.
+**Workstream** (`ws <name> --json`): `{ "name", "scope", "title", "status", "summary", "shape": { "name", "check", "display"? } | null, "state": { ... }, "rev", "created_at", "created_by", "updated_at", "updated_by", "sections": { "<top-level key>": { "at", "by", "event" } }, "conflicts": [ { "path", "values": [ { "value", "by", "at", "event" } ] } ], "tickets": [ { "id", "title", "status", "severity", "priority", "assignee", "done", "found" } ], "progress", "journal": { "count", "last": [headlines, oldest first] }, "state_bytes", "shape_problems": [text], "warnings": [text] }`. `state` is the current document, every conflicted leaf showing its latest value.
 
 **Journal** (`journal --json`, oldest first): headlines `{ "name", "n", "at", "actor", "kind", "title" }`; with `--full` or a number, also `"entry"` (the whole entry as written), `"event"` and `"tickets"` (every ticket id in the entry). `--count`: `{ "count" }`. `--kinds`: `[ { "kind", "count", "keys", "last_n" } ]`.
 
@@ -183,6 +183,24 @@ Report templates: a project's own go in `.tickets/templates/` (a name of a built
 - `check`: `guide` (shown to agents, never checked), `warn` (problems come back as warnings), `enforce` (a write whose result breaks the shape is refused, exit 1, with every problem listed).
 - `state` and each `kinds.<kind>` are JSON Schema, of which tkt checks `type`, `enum`, `const`, `required`, `properties`, `additionalProperties`, `items`, `pattern`, `minLength`/`maxLength`, `minItems`/`maxItems`, `minimum`/`maximum` and `if`/`then`/`else`. Keys a shape doesn't name stay free unless it sets `additionalProperties: false`.
 - The check runs on the state as it is after the write, and on each new entry by its `kind`. Existing records are never rewritten; reads list what no longer fits in `shape_problems`.
+- `display` (optional): how the web page draws workstreams that follow the shape. It never changes what may be written, and every hint is optional: the page's own guesses fill the rest.
+
+  ```json
+  "display": {
+    "sections": {
+      "phases": { "view": "steps", "title": "name", "status": "status" },
+      "next": { "view": "checklist", "place": "side" }
+    },
+    "statuses": { "shipped": "done", "qa": "active" },
+    "kinds": { "test-run": "green", "decision": "purple" }
+  }
+  ```
+
+  - `sections.<top-level key>`: `view` is `steps` (items with a status, as a progress line), `list` (one line per item), `table`, `checklist`, `bullets`, `links`, `fields` (labelled rows) or `text`; `title` and `status` name the item keys used as the headline and the status; `place` is `main` or `side` (the dashboard's columns). Listed sections come first, in this order. `view` and `place` apply to the Dashboard view; the rest also to Tables and Outline.
+  - `statuses`: extra status words and their colour: `done` (green), `active` (blue), `todo` (grey), `waiting` (amber), `failed` (red), `dropped` (struck through). Without it, common words (done, in-progress, blocked, …) and the config's done statuses are coloured already.
+  - `kinds`: a colour per journal kind: `blue`, `purple`, `green`, `amber`, `red`, `grey`, `teal`, `pink`.
+  - An unknown key or value makes the shape invalid (`tkt ws --shape NAME` says what is wrong), so a typo never silently does nothing.
+- The built-in shapes ship inside tkt and need no installing; they improve when tkt does. To start your own from one: `tkt ws --shape feature > .tickets/shapes/feature.json`, then edit it. Your copy then replaces the built-in in this repository, later improvements to the built-in included.
 
 ## MCP (opt-in)
 

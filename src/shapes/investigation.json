@@ -27,6 +27,16 @@
     "experiment": { "required": ["title", "tried", "result"] },
     "finding": { "required": ["title"] }
   },
+  "display": {
+    "sections": {
+      "question": { "view": "text", "place": "main" },
+      "hypotheses": { "view": "list", "title": "idea", "status": "status" },
+      "findings": { "view": "bullets", "place": "main" },
+      "conclusion": { "view": "text", "place": "main" },
+      "next": { "view": "checklist", "place": "side" }
+    },
+    "kinds": { "experiment": "teal", "finding": "amber" }
+  },
   "example": {
     "title": "Why do uploads over 5 MB fail in the desktop app?",
     "status": "active",

@@ -145,6 +145,7 @@ Freedom is the default, but a user or a team may want every workstream of a kind
 - **Open by default.** As in JSON Schema, keys the shape does not list are allowed. A shape that requires `goal`, `phases` and `next` still lets the agent add `risks`, or a `design` section while designing.
 - `kinds` constrain journal entries by their `kind`. A kind the shape does not list stays free.
 - `example` (and `entry_examples`, by kind) is what guides the agent: models follow a sample more reliably than a schema, and it costs few tokens.
+- `display` (added after the first build) tells the web page how to draw workstreams of this shape: per section a view (`steps`, `list`, `table`, `checklist`, `bullets`, `links`, `fields`, `text`), the item keys used as headline and status, and the dashboard column; extra status words with their colour; a colour per journal kind. It is a separate block, not JSON Schema extension keywords, so the schema stays plain and a typo in a hint is caught when the shape loads. Presentation stays the repository's decision and out of the state, so the agent's freedom is unchanged.
 
 **A workstream chooses its shape** with `"shape": "feature"` in its state; otherwise `default.json` applies, if the repository has one; otherwise the state is free.
 
@@ -468,6 +469,7 @@ Two short definitions cost a few hundred tokens of context per session. Tickets 
 
   Done workstreams are listed under a fold.
 - **`#/ws/<name>`:**
+  - **Renderings** (built after this section was first written): **Dashboard** (the default), **Tables**, **Outline** and **Generic**, switched on the page. The first three guess each part's meaning from its form and key names (status words coloured, test results as ✓/✗ badges, sets of like objects one row or line per item, sections placed by role) and follow the shape's `display` hints (§4.6) where it has them. Generic is the first rendering, described here:
   - **State, rendered generically, whatever its shape:**
     - objects become headed sections and key/value lists;
     - an array of similar objects becomes a table;

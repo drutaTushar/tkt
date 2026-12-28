@@ -37,6 +37,16 @@
     },
     "finding": { "required": ["title"] }
   },
+  "display": {
+    "sections": {
+      "phases": { "view": "steps", "title": "name", "status": "status" },
+      "decisions": { "view": "list", "title": "decision" },
+      "next": { "view": "checklist", "place": "side" },
+      "tests": { "view": "list", "place": "side" },
+      "docs": { "view": "links", "place": "side" }
+    },
+    "kinds": { "step": "blue", "decision": "purple", "test-run": "green", "finding": "amber" }
+  },
   "example": {
     "title": "Authentication: email login, refresh tokens, SSO",
     "status": "active",

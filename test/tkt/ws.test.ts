@@ -215,6 +215,28 @@ describe("workstreams", () => {
     expect((await rec(r, "other", { state: { title: "O" } })).warnings).toEqual(["shape default: next: is missing"]);
     writeFileSync(join(r, ".tickets", "shapes", "broken.json"), "{ nope");
     expect((await tkt(r, ["ws", "--shape", "broken", "--json"])).errJson.error).toContain("is not valid JSON");
+
+    // Display hints: the built-ins have them; a workstream's view carries its shape's; bad hints are refused with what is wrong.
+    expect(feature.display.sections.phases).toEqual({ view: "steps", title: "name", status: "status" });
+    expect((await ok(r, ["ws", "--shape", "migration"])).display.statuses).toEqual({ "rolled-back": "waiting" });
+    writeFileSync(join(r, ".tickets", "shapes", "release.json"), JSON.stringify({
+      check: "guide", display: { sections: { gates: { view: "table", title: "gate", place: "side" } }, statuses: { shipped: "done" }, kinds: { deploy: "teal" } },
+    }));
+    await rec(r, "rel", { state: { title: "R", shape: "release", gates: { qa: { gate: "QA", status: "shipped" } } } });
+    expect((await ok(r, ["ws", "rel"])).shape).toEqual({
+      name: "release", check: "guide", display: { sections: { gates: { view: "table", title: "gate", place: "side" } }, statuses: { shipped: "done" }, kinds: { deploy: "teal" } },
+    });
+    expect((await ok(r, ["ws", "other"])).shape).toEqual({ name: "default", check: "warn" }); // no display block, no display key
+    const badHint = async (display: unknown) => {
+      writeFileSync(join(r, ".tickets", "shapes", "bad.json"), JSON.stringify({ display }));
+      return (await tkt(r, ["ws", "--shape", "bad", "--json"])).errJson.error;
+    };
+    expect(await badHint({ sections: { a: { view: "pie" } } })).toBe(".tickets/shapes/bad.json: display.sections.a.view must be one of steps, list, table, checklist, bullets, links, fields, text, not \"pie\".");
+    expect(await badHint({ sections: { a: { colour: "red" } } })).toContain('display.sections.a: unknown key "colour" (known: view, title, status, place)');
+    expect(await badHint({ statuses: { shipped: "green" } })).toContain("display.statuses.shipped must be one of done, active, todo, waiting, failed, dropped");
+    expect(await badHint({ kinds: { deploy: "orange" } })).toContain("display.kinds.deploy must be one of blue, purple, green, amber, red, grey, teal, pink");
+    expect(await badHint({ tiles: [] })).toContain('display: unknown key "tiles"');
+    expect(await badHint([])).toContain("display must be an object");
   }, 60_000);
 
   test("mcp: initialize, tools/list, record and read over stdio", async () => {

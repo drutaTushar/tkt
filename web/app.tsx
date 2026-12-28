@@ -1,5 +1,9 @@
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import {
+  collectionOf, failingIn, isPlain, isStatusKey, kindHue, label, orderSections, passFailOf, phaseTones, placeOf, previewOf, roleOf, scalarText, short, toneOf, TONE_MARK,
+  type Display, type PassFail, type Role, type SectionHint, type Tone,
+} from "./ws-render";
 
 // The tkt web interface (docs/tkt-v2-spec.md §6.3): board, list, reports,
 // ticket and new-ticket pages over the HTTP API, with pins and workstreams shown (not changed) everywhere. Routing is in the URL hash and every
@@ -732,7 +736,7 @@ interface WsSummary {
 interface WsConflict { path: string; values: { value: unknown; by: string; at: string; event: string }[] }
 interface WsTicket { id: string; title: string; status: string; severity: string; priority: string; assignee: string; done: boolean; found: boolean }
 interface WsView {
-  name: string; title: string; status: string; summary: string; shape: { name: string; check: string } | null;
+  name: string; title: string; status: string; summary: string; shape: { name: string; check: string; display?: Display } | null;
   state: Record<string, unknown>; rev: number | null; created_at: string; created_by: string; updated_at: string; updated_by: string;
   sections: Record<string, { at: string; by: string; event: string }>; conflicts: WsConflict[];
   tickets: WsTicket[]; progress: WsProgress; journal: { count: number; last: WsHeadline[] };
@@ -788,8 +792,6 @@ function ObjProgress({ v }: { v: unknown }) {
   return <span className="pill" title="Tickets listed here">{n} of {ids.length} done</span>;
 }
 
-const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const scalarText = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 
 /** Any JSON, rendered by its form: objects as labelled rows, arrays of like objects as tables, other arrays as lists. */
 function JsonView({ v, path, conflicts }: { v: unknown; path: string; conflicts: Map<string, WsConflict> }) {
@@ -836,10 +838,288 @@ function JsonView({ v, path, conflicts }: { v: unknown; path: string; conflicts:
   return <span className="ws-val">{JSON.stringify(v)}</span>;
 }
 
+// ── Workstream renderings ──
+//
+// Dashboard, Tables and Outline draw the state by what each part seems to be (web/ws-render.ts:
+// status words, test results, sets of like objects, the role of a section), and by the shape's
+// display hints wherever it gives them. Generic draws every object as labelled rows, no guessing.
+
+type WsViewKind = "a" | "b" | "c" | "d";
+const WS_VIEWS: [WsViewKind, string, string][] = [
+  ["d", "Dashboard", "Summary tiles, then a main and a side column by what each section is; follows the shape's display hints"],
+  ["b", "Tables", "Sets of like objects as tables; statuses and test results coloured"],
+  ["c", "Outline", "One line per item: status, headline, details beneath; phases as steps"],
+  ["a", "Generic", "Every object as labelled rows, no guessing"],
+];
+
+/** The display hints of the workstream's shape (none on the list page, or in Generic). */
+const HintsCtx = createContext<Display>({});
+
+/** The tone of a status word on this page: the shape's own words, then the config's done statuses, then the built-in vocabulary. */
+function useTone(): (v: unknown) => Tone | null {
+  const done = useContext(DoneCtx);
+  const { statuses } = useContext(HintsCtx);
+  return useCallback((v: unknown) => toneOf(v, done, statuses), [done, statuses]);
+}
+
+function PassFailBadge({ r }: { r: PassFail }) {
+  const bad = r.failed > 0;
+  return (
+    <span className={`pf ${bad ? "bad" : "ok"}`} title={bad ? `${r.failed} failing` : "All passing"}>
+      {r.passed !== null ? <span>✓ {r.passed}</span> : null}<span>✗ {r.failed}</span>
+    </span>
+  );
+}
+
+// Text: ticket ids as live chips, links, `code`, paths and commit hashes in monospace.
+const RICH = /(\b\d{8}-[0-9a-f]{4,8}\b)|(https?:\/\/[^\s)]+)|(`[^`]+`)|((?:\.{0,2}\/)?(?:[\w.-]+\/)+[\w.<>-]*[\w>/]|\b[\w-]+\.(?:tsx?|jsx?|md|json|go|py|sql|ya?ml|css|html|sh|toml)\b)|(\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,12}\b)/g;
+function RichText({ text }: { text: string }) {
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(RICH)) {
+    const at = m.index!;
+    if (at > last) out.push(text.slice(last, at));
+    const [s, id, url, tick, path, hash] = m;
+    if (id) out.push(<TicketChip key={at} id={id} />);
+    else if (url) out.push(<a key={at} href={url} target="_blank" rel="noopener noreferrer">{url}</a>);
+    else if (tick) out.push(<code key={at}>{tick.slice(1, -1)}</code>);
+    else if (path && !/^[\d/.]+$/.test(path)) out.push(<code key={at} className="path">{path}</code>);
+    else if (hash) out.push(<code key={at} className="hash">{hash}</code>);
+    else out.push(s);
+    last = at + s.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return <>{out}</>;
+}
+
+function StatusPill({ v }: { v: string }) {
+  const tone = useTone()(v);
+  return <span className={`pill tone ${tone ?? ""}`}>{tone ? `${TONE_MARK[tone]} ` : ""}{v}</span>;
+}
+
+function KindChip({ kind }: { kind: string }) {
+  const { kinds } = useContext(HintsCtx);
+  return <span className={`chip kind k${kindHue(kind, kinds)}`}>{kind}</span>;
+}
+
+/** One value, with its meaning drawn: status pills, test results, coverage, booleans, rich text. */
+function Val({ v, k = "", testy = false, nested, nobadge = false }: { v: unknown; k?: string; testy?: boolean; nested: (v: unknown, k: string) => ReactNode; nobadge?: boolean }) {
+  const tone = useTone();
+  if (v === null || v === undefined) return <span className="empty">—</span>;
+  if (typeof v === "boolean") return <span className={`bool ${v ? "yes" : "no"}`}>{v ? "✓ yes" : "✗ no"}</span>;
+  if (typeof v === "number") {
+    const t = /^(failed|fail|failing|failures|errors)$/i.test(k) ? (v ? "bad" : "ok") : /^(passed|pass|passing)$/i.test(k) ? "ok" : "";
+    return <span className={`num ${t}`}>{v}</span>;
+  }
+  if (typeof v === "string") {
+    if ((isStatusKey(k) && v.length <= 24) || tone(v)) return <StatusPill v={v} />;
+    const pf = nobadge ? null : passFailOf(v, testy || /test|suite|result|last|run/i.test(k));
+    const cov = /cover/i.test(`${k} ${v}`) ? /(\d+(?:\.\d+)?)\s*%/.exec(v) : null;
+    return (
+      <span className="ws-str">
+        {pf ? <><PassFailBadge r={pf} /> </> : null}
+        {cov ? <><span className="meter" title={`${cov[1]}%`}><span style={{ width: `${Math.min(100, +cov[1]!)}%` }} /></span> </> : null}
+        <RichText text={v} />
+      </span>
+    );
+  }
+  if (Array.isArray(v) && v.every(short)) {
+    if (!v.length) return <span className="empty">none</span>;
+    if (v.length <= 6 && v.map(scalarText).join("").length <= 120) {
+      return <span className="ws-inline">{v.map((x, i) => <Fragment key={i}>{i ? <span className="sep"> · </span> : null}<Val v={x} k={k} testy={testy} nested={nested} /></Fragment>)}</span>;
+    }
+  }
+  return <>{nested(v, k)}</>;
+}
+
+/** In a section's heading: how many of its items are done (by their status), else how many of its tickets. */
+function SectionProgress({ v, hint }: { v: unknown; hint?: SectionHint }) {
+  const { items } = useContext(WsCtx);
+  const done = useContext(DoneCtx);
+  const tone = useTone();
+  const tones = phaseTones(v, tone, hint);
+  if (tones.length > 1) {
+    const n = tones.filter((t) => t === "ok").length, live = tones.filter((t) => t !== "off").length;
+    return <span className={`pill tone ${n === live ? "ok" : ""}`}>{n} of {live} done</span>;
+  }
+  const ids = ticketIdsIn(v).filter((id) => items.has(id));
+  if (ids.length < 2) return null;
+  const n = ids.filter((id) => done.includes(items.get(id)!.fields.status ?? "")).length;
+  return <span className="pill" title="Tickets listed here">{n} of {ids.length} tickets done</span>;
+}
+
+// ── Tables ──
+
+function TableBody({ v, k = "", testy = false, hint }: { v: unknown; k?: string; testy?: boolean; hint?: SectionHint }) {
+  const nested = (x: unknown, kk: string) => <TableBody v={x} k={kk} testy={testy} />;
+  const tone = useTone();
+  const c = collectionOf(v, hint, tone);
+  if (c) {
+    const cols = c.title ? [c.title, ...c.cols.filter((x) => x !== c.title)] : c.cols;
+    return (
+      <div className="table-wrap">
+        <table className="ws-grid">
+          <thead><tr>{c.keyed ? <th /> : null}{cols.map((col) => <th key={col}>{label(col)}</th>)}</tr></thead>
+          <tbody>{c.items.map(({ key, obj }) => {
+            const t = c.status ? tone(obj[c.status]) : null;
+            const pf = passFailOf(obj, testy);
+            return (
+              <tr key={key} className={`tone-row ${t ?? ""} ${pf ? (pf.failed ? "bad" : "ok") : ""}`}>
+                {c.keyed ? <td className="rowkey">{key}</td> : null}
+                {cols.map((col) => (
+                  <td key={col} className={col === c.title ? "title-cell" : ""}>
+                    {obj[col] === undefined ? "" : <Val v={obj[col]} k={col} testy={testy} nested={nested} />}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}</tbody>
+        </table>
+      </div>
+    );
+  }
+  if (isPlain(v)) {
+    if (Object.values(v).length && Object.values(v).every((x) => tone(x))) {
+      return <span className="ws-inline">{Object.entries(v).map(([kk, x], i) => <Fragment key={kk}>{i ? <span className="sep"> · </span> : null}<span className="rowkey">{kk}</span> <StatusPill v={x as string} /></Fragment>)}</span>;
+    }
+    const pf = passFailOf(v, testy);
+    return (
+      <div className="kv">
+        {pf ? <><div className="k">result</div><div className="v"><PassFailBadge r={pf} /></div></> : null}
+        {Object.entries(v).map(([kk, x]) => (
+          <Fragment key={kk}>
+            <div className="k">{label(kk)}</div>
+            <div className="v"><Val v={x} k={kk} testy={testy || /test|suite/i.test(kk)} nested={nested} /></div>
+          </Fragment>
+        ))}
+      </div>
+    );
+  }
+  if (Array.isArray(v)) return <ul className="ws-list">{v.map((x, i) => <li key={i}><Val v={x} k={k} testy={testy} nested={nested} /></li>)}</ul>;
+  return <Val v={v} k={k} testy={testy} nested={nested} />;
+}
+
+// ── Outline ──
+
+function OutlineBody({ v, k = "", role = "other", hint, steps: stepsHint }: { v: unknown; k?: string; role?: Role; hint?: SectionHint; steps?: boolean }) {
+  const testy = role === "tests";
+  const nested = (x: unknown, kk: string) => <OutlineBody v={x} k={kk} role={roleOf(kk, x) === "other" ? role : roleOf(kk, x)} />;
+  const tone = useTone();
+  const c = collectionOf(v, hint, tone);
+  if (c) {
+    const steps = stepsHint ?? (!!c.status && role !== "decisions");
+    return (
+      <ul className={`ws-outline ${steps ? "steps" : ""}`}>
+        {c.items.map(({ key, obj }) => {
+          const t = c.status ? tone(obj[c.status]) : null;
+          const pf = passFailOf(obj, testy) ?? (testy ? Object.values(obj).map((x) => passFailOf(x, true)).find(Boolean) ?? null : null);
+          const head = c.title && typeof obj[c.title] === "string" ? (obj[c.title] as string) : null;
+          const rest = Object.entries(obj).filter(([kk]) => kk !== c.title && kk !== c.status);
+          const meta = rest.filter(([kk, x]) => short(x) && !(typeof x === "string" && x.length > 40) && !/^(why|because|reason|notes?)$/i.test(kk) || (Array.isArray(x) && x.every(short)));
+          const long = rest.filter((r) => !meta.includes(r));
+          return (
+            <li key={key} className={`${t ?? ""} ${pf ? (pf.failed ? "bad" : "ok") : ""}`}>
+              {steps ? <span className={`dot ${t ?? "todo"}`} title={String(obj[c.status!] ?? "")}>{TONE_MARK[t ?? "todo"]}</span> : null}
+              <div className="item">
+                <div className="line">
+                  {c.keyed ? <span className="rowkey">{key}</span> : null}
+                  {head ? <span className="head"><RichText text={head} /></span> : null}
+                  {c.status && obj[c.status] !== undefined ? <StatusPill v={String(obj[c.status])} /> : null}
+                  {pf ? <PassFailBadge r={pf} /> : null}
+                  {meta.map(([kk, x]) => (
+                    <span key={kk} className="meta">
+                      {/^after$/i.test(kk) ? "after " : /^tickets?$/i.test(kk) ? "" : <span className="mk">{label(kk)} </span>}
+                      <Val v={x} k={kk} testy={testy} nested={nested} nobadge={!!pf} />
+                    </span>
+                  ))}
+                </div>
+                {long.map(([kk, x]) => (
+                  <div key={kk} className="sub"><span className="mk">{label(kk)}</span> <Val v={x} k={kk} testy={testy} nested={nested} nobadge={!!pf} /></div>
+                ))}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+  if (Array.isArray(v) && v.every((x) => !isPlain(x) && !Array.isArray(x))) {
+    if (role === "docs") return <div className="ws-docs">{v.map((x, i) => <span key={i} className="doc"><RichText text={scalarText(x)} /></span>)}</div>;
+    const cls = role === "next" ? "b-next" : role === "risks" ? "b-risk" : role === "questions" ? "b-ask" : "";
+    return <ul className={`ws-bullets ${cls}`}>{v.map((x, i) => <li key={i}><Val v={x} k={k} testy={testy} nested={nested} /></li>)}</ul>;
+  }
+  if (isPlain(v)) return <TableBody v={v} k={k} testy={testy} />;
+  if (Array.isArray(v)) return <ul className="ws-bullets">{v.map((x, i) => <li key={i}>{nested(x, k)}</li>)}</ul>;
+  return <Val v={v} k={k} testy={testy} nested={nested} />;
+}
+
+// ── Dashboard ──
+
+/** One section of the dashboard, drawn as the shape's hint says, else as its role suggests. */
+function HintedBody({ k, x, hint = {}, conflicts }: { k: string; x: unknown; hint?: SectionHint; conflicts: Map<string, WsConflict> }) {
+  const role = roleOf(k, x, hint);
+  switch (hint.view) {
+    case "table": return <TableBody v={x} k={k} testy={role === "tests"} hint={hint} />;
+    case "fields": return <JsonView v={x} path={k} conflicts={conflicts} />;
+    case "text": return typeof x === "string" ? <p className="ws-text"><RichText text={x} /></p> : <JsonView v={x} path={k} conflicts={conflicts} />;
+    case "steps": return <OutlineBody v={x} k={k} role="phases" hint={hint} steps />;
+    case "list": return <OutlineBody v={x} k={k} role={role === "phases" ? "other" : role} hint={hint} steps={false} />;
+    case "checklist": return <OutlineBody v={x} k={k} role="next" hint={hint} />;
+    case "links": return <OutlineBody v={x} k={k} role="docs" hint={hint} />;
+    case "bullets": return <OutlineBody v={x} k={k} role={role === "risks" || role === "questions" ? role : "other"} hint={hint} />;
+    default: return <OutlineBody v={x} k={k} role={role} hint={hint} />;
+  }
+}
+
+function WsDashboard({ v, sections, section, tickets, conflicts }: {
+  v: WsView; sections: [string, unknown][]; section: (k: string, x: unknown, body: ReactNode) => ReactNode; tickets: ReactNode; conflicts: Map<string, WsConflict>;
+}) {
+  const tone = useTone();
+  const display = useContext(HintsCtx);
+  const hintOf = (k: string) => display.sections?.[k];
+  const roles = sections.map(([k, x]) => [k, x, roleOf(k, x, hintOf(k))] as const);
+  const phases = roles.find(([, , r]) => r === "phases");
+  const tones = phases ? phaseTones(phases[1], tone, hintOf(phases[0])) : [];
+  const tests = roles.filter(([, , r]) => r === "tests").map(([, x]) => failingIn(x)).reduce((a, b) => ({ failing: a.failing + b.failing, suites: a.suites + b.suites }), { failing: 0, suites: 0 });
+  const next = roles.find(([, , r]) => r === "next");
+  const goal = roles.find(([k, x, r]) => r === "goal" && !hintOf(k) && typeof x === "string");
+  const risks = roles.filter(([, , r]) => r === "risks").reduce((n, [, x]) => n + (Array.isArray(x) ? x.length : isPlain(x) ? Object.keys(x).length : x ? 1 : 0), 0);
+  const rest = roles.filter(([k]) => k !== goal?.[0]);
+  const body = ([k, x]: readonly [string, unknown, Role]) => section(k, x, <HintedBody k={k} x={x} hint={hintOf(k)} conflicts={conflicts} />);
+  return (
+    <>
+      <div className="tiles">
+        <div className="tile"><div className="tl">Status</div><div className="tv">{v.status ? <StatusPill v={v.status} /> : "—"}</div></div>
+        {tones.length ? (
+          <div className="tile wide2">
+            <div className="tl">{label(phases![0])}</div>
+            <div className="seg">{tones.map((t, i) => <span key={i} className={t ?? "todo"} />)}</div>
+            <div className="tv small">{tones.filter((t) => t === "ok").length} of {tones.length} done{tones.some((t) => t === "bad") ? <b className="bad-ink"> · {tones.filter((t) => t === "bad").length} blocked</b> : null}</div>
+          </div>
+        ) : null}
+        {v.progress.total ? <div className="tile"><div className="tl">Tickets</div><div className="tv"><Progress p={v.progress} /></div></div> : null}
+        {tests.suites ? (
+          <div className={`tile ${tests.failing ? "bad" : "ok"}`}><div className="tl">Tests</div><div className="tv">{tests.failing ? `✗ ${tests.failing} failing` : "✓ all passing"}</div><div className="tv small">{tests.suites} result{tests.suites === 1 ? "" : "s"} recorded</div></div>
+        ) : null}
+        {risks ? <div className="tile bad"><div className="tl">Blockers / risks</div><div className="tv">⚠ {risks}</div></div> : null}
+        {next && Array.isArray(next[1]) && next[1].length ? (
+          <div className="tile wide3"><div className="tl">Next</div><div className="tv small"><RichText text={scalarText(next[1][0])} />{next[1].length > 1 ? <span className="hint"> (+{next[1].length - 1} more)</span> : null}</div></div>
+        ) : null}
+      </div>
+      {goal ? <p className="ws-goal"><span className="mk">{label(goal[0])}</span> <RichText text={goal[1] as string} /></p> : null}
+      <div className="ws-cols">
+        <div className="ws-main">{tickets}{rest.filter(([k, , r]) => placeOf(r, hintOf(k)) === "main").map(body)}</div>
+        <div className="ws-side">{rest.filter(([k, , r]) => placeOf(r, hintOf(k)) === "side").map(body)}</div>
+      </div>
+    </>
+  );
+}
+
 /** Every workstream: what it is, where it stands, its tickets' progress, its latest journal entry. */
 function WorkstreamList({ scope, tick }: { scope: Scope; tick: number }) {
   const [list, setList] = useState<WsSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [view] = useStored<WsViewKind>("wsView", "d");
   const load = useCallback(() => call<WsSummary[]>("GET", `api/ws?all=1&scope=${scope}`).then((x) => { setList(x); setError(null); }).catch((e) => setError(explain(e))), [scope]);
   const reload = useCoalesced(load, 300);
   useEffect(() => { load(); }, [load]);
@@ -850,11 +1130,11 @@ function WorkstreamList({ scope, tick }: { scope: Scope; tick: number }) {
   const active = list.filter((w) => !hidden(w)), done = list.filter(hidden);
   const card = (w: WsSummary) => (
     <a key={w.name} className="card ws-card" href={`#/ws/${encodeURIComponent(w.name)}`}>
-      <div className="ws-card-head"><span className="id">{w.name}</span>{w.status ? <span className="pill">{w.status}</span> : null}{w.conflicts ? <span className="badge conflict">{w.conflicts} conflicted</span> : null}</div>
+      <div className="ws-card-head"><span className="id">{w.name}</span>{w.status ? (view === "a" ? <span className="pill">{w.status}</span> : <StatusPill v={w.status} />) : null}{w.conflicts ? <span className="badge conflict">{w.conflicts} conflicted</span> : null}</div>
       <div className="card-title">{w.title || (w.rev === null ? "(journal only)" : "(untitled)")}</div>
       {w.summary ? <div className="ws-summary">{w.summary}</div> : null}
       <div className="card-meta"><Progress p={w.progress} /></div>
-      {w.journal.last ? <div className="hint">#{w.journal.last.n} {w.journal.last.title}</div> : null}
+      {w.journal.last ? <div className="hint">#{w.journal.last.n} {view !== "a" && w.journal.last.kind ? <KindChip kind={w.journal.last.kind} /> : null} {w.journal.last.title}</div> : null}
       <div className="hint">{w.journal.count} journal {w.journal.count === 1 ? "entry" : "entries"} · {when(w.updated_at)} by {w.updated_by}</div>
     </a>
   );
@@ -876,6 +1156,7 @@ function WorkstreamPage({ name, entry, scope, tick }: { name: string; entry?: nu
   const [error, setError] = useState<string | null>(null);
   const [seen, setSeen] = useStored<Record<string, string>>("wsSeen", {});
   const [prev] = useState(() => seen[name] ?? ""); // the last visit before this one
+  const [view, setView] = useStored<WsViewKind>("wsView", "d");
   const load = useCallback(() => call<WsView>("GET", `api/ws/${encodeURIComponent(name)}?scope=${scope}`).then((x) => { setV(x); setError(null); }).catch((e) => setError(explain(e))), [name, scope]);
   const reload = useCoalesced(load, 300);
   useEffect(() => { load(); }, [load]);
@@ -885,16 +1166,31 @@ function WorkstreamPage({ name, entry, scope, tick }: { name: string; entry?: nu
   if (error) return <div className="page"><div className="crumbs"><a href="#/ws">Workstreams</a> / {name}</div><p className="error">{error}</p></div>;
   if (!v) return <p className="hint">Loading…</p>;
   const conflicts = new Map(v.conflicts.map((c) => [c.path, c]));
-  const sections = Object.entries(v.state).filter(([k]) => !WS_RESERVED.has(k));
+  const display: Display = view === "a" ? {} : v.shape?.display ?? {};
+  const hintOf = (k: string) => display.sections?.[k];
+  const sections = orderSections(Object.entries(v.state).filter(([k]) => !WS_RESERVED.has(k)), display);
   const changed = prev ? sections.filter(([k]) => (v.sections[k]?.at ?? "") > prev).map(([k]) => k) : [];
+  const section = (k: string, x: unknown, body: ReactNode) => (
+    <section key={k} className={`ws-sec ${changed.includes(k) ? "changed" : ""} ${view !== "a" ? `role-${roleOf(k, x, hintOf(k))}` : ""}`}>
+      <h2><span className="ws-k">{k.replace(/_/g, " ")}</span> {view === "a" ? (isPlain(x) ? <ObjProgress v={x} /> : null) : <SectionProgress v={x} hint={hintOf(k)} />} {conflicts.has(k) ? <span className="badge conflict">conflict</span> : null}
+        {v.sections[k] ? <span className="hint ws-when">{changed.includes(k) ? "changed " : ""}{when(v.sections[k]!.at)} by {v.sections[k]!.by}</span> : null}
+      </h2>
+      {body}
+    </section>
+  );
+  const tickets = <WsTickets v={v} view={view} />;
   return (
-    <div className="page">
+    <HintsCtx.Provider value={display}>
+    <div className={`page ${view === "d" ? "wide" : ""}`}>
       <div className="crumbs">
         <a href="#/ws">Workstreams</a> / <span className="id">{v.name}</span>
         {v.rev !== null ? <span className="rev" title="Pass it as if_rev when you rewrite something you read">rev {v.rev}</span> : null}
         {v.shape ? <span className="pill" title="This workstream follows a shape: tkt ws --shape NAME">shape {v.shape.name} ({v.shape.check})</span> : null}
+        <span className="scope ws-views" role="group" aria-label="Rendering">
+          {WS_VIEWS.map(([id, name, why]) => <button key={id} className={view === id ? "on" : ""} title={why} onClick={() => setView(id)}>{name}</button>)}
+        </span>
       </div>
-      <h1>{v.title || (v.rev === null ? `${v.name} (journal only)` : v.name)} {v.status ? <span className="pill">{v.status}</span> : null}</h1>
+      <h1>{v.title || (v.rev === null ? `${v.name} (journal only)` : v.name)} {v.status ? (view === "a" ? <span className="pill">{v.status}</span> : <StatusPill v={v.status} />) : null}</h1>
       {v.summary ? <p className="ws-lead"><WsText text={v.summary} /></p> : null}
       <p className="hint">
         {v.updated_at ? <>Updated {when(v.updated_at)} by {v.updated_by}</> : null}
@@ -905,7 +1201,23 @@ function WorkstreamPage({ name, entry, scope, tick }: { name: string; entry?: nu
       {v.shape_problems.length ? <div className="notice">Shape {v.shape?.name}: {v.shape_problems.join("; ")}</div> : null}
       {v.warnings.map((w, i) => <div key={i} className="notice">{w}</div>)}
 
-      {v.tickets.length ? (
+      {view !== "d" ? tickets : null}
+      {view === "a" ? sections.map(([k, x]) => section(k, x, <JsonView v={x} path={k} conflicts={conflicts} />))
+        : view === "b" ? sections.map(([k, x]) => section(k, x, <TableBody v={x} k={k} testy={roleOf(k, x, hintOf(k)) === "tests"} hint={hintOf(k)} />))
+        : view === "c" ? sections.map(([k, x]) => section(k, x, <OutlineBody v={x} k={k} role={roleOf(k, x, hintOf(k))} hint={hintOf(k)} />))
+        : <WsDashboard v={v} sections={sections} section={section} tickets={tickets} conflicts={conflicts} />}
+
+      <WsHistory name={v.name} scope={scope} rev={v.rev} />
+      <Journal name={v.name} scope={scope} tick={tick} open={entry} count={v.journal.count} view={view} />
+      <p className="hint">Agents change this with <code>tkt record {v.name}</code>; read it with <code>tkt ws {v.name}</code> and <code>tkt journal {v.name}</code>.</p>
+    </div>
+    </HintsCtx.Provider>
+  );
+}
+
+function WsTickets({ v, view }: { v: WsView; view: WsViewKind }) {
+  return (
+      v.tickets.length ? (
         <>
           <h2>Tickets <Progress p={v.progress} /></h2>
           <table className="list">
@@ -913,26 +1225,12 @@ function WorkstreamPage({ name, entry, scope, tick }: { name: string; entry?: nu
               <tr key={x.id} className={x.done ? "done-row" : ""}>
                 <td><a className="id" href={`#/t/${encodeURIComponent(x.id)}`}>{x.id}</a></td>
                 <td><a href={`#/t/${encodeURIComponent(x.id)}`}>{x.found ? x.title || "(untitled)" : "(not in the live view)"}</a></td>
-                <td><span className="pill">{x.status}</span></td><td>{x.severity}</td><td>{x.priority}</td><td>{x.assignee}</td>
+                <td>{view === "a" ? <span className="pill">{x.status}</span> : <StatusPill v={x.status} />}</td><td>{x.severity}</td><td>{x.priority}</td><td>{x.assignee}</td>
               </tr>
             ))}</tbody>
           </table>
         </>
-      ) : null}
-
-      {sections.map(([k, x]) => (
-        <section key={k} className={`ws-sec ${changed.includes(k) ? "changed" : ""}`}>
-          <h2><span className="ws-k">{k.replace(/_/g, " ")}</span> {isPlain(x) ? <ObjProgress v={x} /> : null} {conflicts.has(k) ? <span className="badge conflict">conflict</span> : null}
-            {v.sections[k] ? <span className="hint ws-when">{changed.includes(k) ? "changed " : ""}{when(v.sections[k]!.at)} by {v.sections[k]!.by}</span> : null}
-          </h2>
-          <JsonView v={x} path={k} conflicts={conflicts} />
-        </section>
-      ))}
-
-      <WsHistory name={v.name} scope={scope} rev={v.rev} />
-      <Journal name={v.name} scope={scope} tick={tick} open={entry} count={v.journal.count} />
-      <p className="hint">Agents change this with <code>tkt record {v.name}</code>; read it with <code>tkt ws {v.name}</code> and <code>tkt journal {v.name}</code>.</p>
-    </div>
+      ) : null
   );
 }
 
@@ -958,13 +1256,15 @@ function WsHistory({ name, scope, rev }: { name: string; scope: Scope; rev: numb
 }
 
 /** The journal: newest first, headlines that open into the whole entry; filtered by kind, words and dates. */
-function Journal({ name, scope, tick, open, count }: { name: string; scope: Scope; tick: number; open?: number; count: number }) {
-  const [heads, setHeads] = useState<WsHeadline[] | null>(null);
+function Journal({ name, scope, tick, open, count, view }: { name: string; scope: Scope; tick: number; open?: number; count: number; view: WsViewKind }) {
+  const [heads, setHeads] = useState<(WsHeadline & { entry?: Record<string, unknown>; event?: string })[] | null>(null);
+  const { kinds: kindColors } = useContext(HintsCtx);
   const [kinds, setKinds] = useState<{ kind: string; count: number }[]>([]);
   const [f, setF] = useState({ kind: "", grep: "", since: "", until: "" });
   const [full, setFull] = useState<Record<number, WsEntry[]>>({});
   const [shown, setShown] = useState<Set<number>>(() => new Set(open ? [open] : []));
-  const q = new URLSearchParams({ scope, last: "500", ...Object.fromEntries(Object.entries(f).filter(([, x]) => x.trim())) }).toString();
+  // The new views show results and a preview line under each headline, so they read whole entries.
+  const q = new URLSearchParams({ scope, last: "500", ...(view !== "a" ? { full: "1" } : {}), ...Object.fromEntries(Object.entries(f).filter(([, x]) => x.trim())) }).toString();
   const load = useCallback(async () => {
     const [h, k] = await Promise.all([
       call<WsHeadline[]>("GET", `api/ws/${encodeURIComponent(name)}/journal?${q}`),
@@ -978,7 +1278,7 @@ function Journal({ name, scope, tick, open, count }: { name: string; scope: Scop
   const fetchFull = useCallback((n: number) => {
     call<WsEntry[]>("GET", `api/ws/${encodeURIComponent(name)}/journal?n=${n}&scope=${scope}`).then((x) => setFull((m) => ({ ...m, [n]: x }))).catch(() => {});
   }, [name, scope]);
-  useEffect(() => { for (const n of shown) if (!full[n]) fetchFull(n); }, [shown]); // eslint-disable-line
+  useEffect(() => { if (view === "a") for (const n of shown) if (!full[n]) fetchFull(n); }, [shown, view]); // eslint-disable-line
   useEffect(() => { if (open && heads) document.getElementById(`entry-${open}`)?.scrollIntoView({ block: "center" }); }, [open, heads]);
   const toggle = (n: number) => setShown((s) => { const x = new Set(s); if (x.has(n)) x.delete(n); else x.add(n); return x; });
   if (!count && !heads?.length) return null;
@@ -988,27 +1288,51 @@ function Journal({ name, scope, tick, open, count }: { name: string; scope: Scop
       <h2>Journal <span className="count">{count} {count === 1 ? "entry" : "entries"}</span></h2>
       <div className="filters">
         <input type="search" placeholder="Words in entries" aria-label="Words in entries" value={f.grep} onChange={(e) => setF({ ...f, grep: e.target.value })} />
-        <select aria-label="Kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>
-          <option value="">Any kind</option>
-          {kinds.filter((k) => k.kind).map((k) => <option key={k.kind} value={k.kind}>{k.kind} ({k.count})</option>)}
-        </select>
+        {view === "c" || view === "d" ? (
+          <span className="kind-filter" role="group" aria-label="Kind">
+            {kinds.filter((k) => k.kind).map((k) => (
+              <button key={k.kind} className={`chip kind k${kindHue(k.kind, kindColors)} ${f.kind === k.kind ? "on" : f.kind ? "dim" : ""}`} aria-pressed={f.kind === k.kind}
+                onClick={() => setF({ ...f, kind: f.kind === k.kind ? "" : k.kind })}>{k.kind} {k.count}</button>
+            ))}
+          </span>
+        ) : (
+          <select aria-label="Kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>
+            <option value="">Any kind</option>
+            {kinds.filter((k) => k.kind).map((k) => <option key={k.kind} value={k.kind}>{k.kind} ({k.count})</option>)}
+          </select>
+        )}
         <label className="param">from <input type="date" value={f.since} onChange={(e) => setF({ ...f, since: e.target.value })} /></label>
         <label className="param">to <input type="date" value={f.until} onChange={(e) => setF({ ...f, until: e.target.value })} /></label>
         {filtered ? <button onClick={() => setF({ kind: "", grep: "", since: "", until: "" })}>Clear</button> : null}
       </div>
       {!heads ? <p className="hint">Loading…</p> : !heads.length ? <p className="empty">No entry matches.</p> : (
-        <ol className="ws-entries">{[...heads].reverse().map((h) => (
-          <li key={`${h.n}-${h.at}`} id={`entry-${h.n}`} className={shown.has(h.n) ? "open" : ""}>
-            <button className="ws-entry-head" onClick={() => toggle(h.n)} aria-expanded={shown.has(h.n)}>
-              <span className="n">#{h.n}</span> {h.kind ? <span className="chip">{h.kind}</span> : null} <span className="t">{h.title}</span>
-              <span className="hint">{when(h.at)} · {h.actor}</span>
-            </button>
-            {shown.has(h.n) ? (full[h.n] ?? []).filter((e) => e.at === h.at).map((e) => {
-              const rest = Object.fromEntries(Object.entries(e.entry).filter(([k]) => k !== "title" && k !== "kind"));
-              return <div key={e.event} className="ws-entry-body"><JsonView v={rest} path="" conflicts={new Map()} /></div>;
-            }) : null}
-          </li>
-        ))}</ol>
+        <ol className={`ws-entries ${view === "c" || view === "d" ? "timeline" : ""}`}>{[...heads].reverse().map((h, i, all) => {
+          const bodies = view === "a" ? (full[h.n] ?? []).filter((e) => e.at === h.at).map((e) => ({ entry: e.entry, event: e.event })) : h.entry ? [{ entry: h.entry, event: h.event ?? "" }] : [];
+          const pf = h.entry && view !== "a" ? passFailOf(h.entry, /test|check|run/i.test(h.kind)) : null;
+          const preview = h.entry && (view === "c" || view === "d") ? previewOf(h.entry) : "";
+          const day = new Date(h.at).toLocaleDateString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric" });
+          const newDay = (view === "c" || view === "d") && (i === 0 || new Date(all[i - 1]!.at).toLocaleDateString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric" }) !== day);
+          return (
+            <Fragment key={`${h.n}-${h.at}`}>
+              {newDay ? <li className="day">{day}</li> : null}
+              <li id={`entry-${h.n}`} className={`${shown.has(h.n) ? "open" : ""} ${view !== "a" && h.kind ? `k${kindHue(h.kind, kindColors)}` : ""} ${pf ? (pf.failed ? "bad" : "ok") : ""}`}>
+                <button className="ws-entry-head" onClick={() => toggle(h.n)} aria-expanded={shown.has(h.n)}>
+                  <span className="n">#{h.n}</span> {h.kind ? (view === "a" ? <span className="chip">{h.kind}</span> : <KindChip kind={h.kind} />) : null} <span className="t">{h.title}{preview ? <span className="preview">{preview}</span> : null}</span>
+                  {pf ? <PassFailBadge r={pf} /> : null}
+                  <span className="hint">{view === "c" || view === "d" ? new Date(h.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : when(h.at)} · {h.actor}</span>
+                </button>
+                {shown.has(h.n) ? bodies.map((e) => {
+                  const rest = Object.fromEntries(Object.entries(e.entry).filter(([k]) => k !== "title" && k !== "kind"));
+                  return (
+                    <div key={e.event} className="ws-entry-body">
+                      {view === "a" ? <JsonView v={rest} path="" conflicts={new Map()} /> : view === "b" ? <TableBody v={rest} testy={!!pf} /> : <OutlineBody v={rest} role={pf ? "tests" : "other"} />}
+                    </div>
+                  );
+                }) : null}
+              </li>
+            </Fragment>
+          );
+        })}</ol>
       )}
     </section>
   );

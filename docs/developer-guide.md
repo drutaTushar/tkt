@@ -64,6 +64,7 @@ src/
 .claude/skills/tkt/       The Claude Code skill (SKILL.md, reference.md): this repository's own copy is the source
 web/
   index.html, app.tsx, style.css   The web UI (React 19, plain CSS)
+  ws-render.ts            How workstream states are drawn: status tones, test results, sets of like objects, section roles, display hints
   icon.svg                tkt's icon: the page's favicon, and for other projects (minirex, portfolio)
   dist/                   Build output, not committed
 scripts/build-web.ts      Builds web/ into web/dist/
@@ -153,6 +154,7 @@ Design and reasoning: `docs/workstreams-design.md`. Workstreams use a second `Le
 - **`record()`** validates the request and the ticket ids, folds the state with the patch as a draft event to check the title, status, sizes and the shape, then writes the entry and the state in one `ledger.batch()` (all or nothing; `batchAs` when the server records another actor). A request that changes nothing writes nothing, but a mismatched `if_rev` is still refused.
 - **Shapes** are JSON files: the built-ins in `src/shapes/` (imported `with { type: "text" }`), replaced by a project's `.tickets/shapes/<name>.json`; `default.json` applies when the state names none. `checkSchema()` implements the JSON Schema subset listed in the skill's reference. The check runs on the state after the patch and on each new entry by kind; `enforce` throws with every problem, `warn` returns them as warnings. An unknown shape is an error only in the write that sets `shape`.
 - **Reads:** `list()`, `get()` (state, sections with who changed them last, conflicts, tickets joined with their live status, the last journal headlines, shape problems), `log()`, `journal()` (headlines or full entries; selectors n, range, last, after, since/until, kind, grep, count, kinds), `shapes()`/`shape()`. The snapshot gets `workstreams`, `workstream_tickets` and `journal` tables; `sync` refreshes or rebuilds the ws ledger too.
+- **Display hints:** a shape's optional `display` block (`Display` in `ws.ts`) is checked by `displayOf()` when the shape loads and returned in `get()`'s `shape`. The web page's Dashboard, Tables and Outline views (`web/app.tsx`) use it over the heuristics in `web/ws-render.ts`, which are plain functions tested in `test/ws-render.test.ts`. Generic ignores both.
 - **MCP** (`mcp.ts`): `mcpHandle()` answers `initialize`, `ping`, `tools/list` and `tools/call` (a `TktError` becomes `isError: true`), batches and notifications; `tkt mcp` reads newline-delimited JSON-RPC on stdin, and `tkt serve` passes `POST api/mcp` bodies to the same function.
 
 ## 6. Rendered view and hooks (`view.ts`, `commands/init.ts`)
