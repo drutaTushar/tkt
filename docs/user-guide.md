@@ -196,6 +196,8 @@ Open the printed URL. You get:
 - **pins** (§11): a 📌 badge on every pinned ticket, a **Pinned** filter on the board and list, and in the top bar the number of pinned tickets not done yet (click it to list them);
 - a **Live / Branch** switch (§6), and live updates as anyone changes tickets.
 
+The browser tab is titled `tkt - <project name>` (from `project.name` in `.tickets/config.yml`), so you can tell several open boards apart.
+
 Every edit is conditional on the rev the page showed. If someone changed the ticket meanwhile, nothing is saved, and the page says who changed what and reloads.
 
 **Where web edits go.** They are written as uncommitted files in the checkout where `tkt serve` was started; the top bar shows how many. Start it in the checkout whose branch should carry them (usually the main one), and commit `.tickets` there.

@@ -48,6 +48,7 @@ describe("tkt serve", () => {
     expect(csp).toContain("default-src 'none'");
     expect(csp).toMatch(/script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/);
     const html = await page.text();
+    expect(html).toContain("<title>tkt - test</title>"); // the tab names the project
     const inline = /<script>([\s\S]*?)<\/script>/.exec(html)![1]!;
     expect(csp).toContain(`'sha256-${new Bun.CryptoHasher("sha256").update(inline).digest("base64")}'`);
     for (const asset of ["index.js", "index.css", "icon.svg"]) {

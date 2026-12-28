@@ -191,6 +191,7 @@ tkt serve [--port N] [--allow-host HOST]... [--actor-header NAME] [--theme auto|
 
 All routing is in the URL hash (`#/…`), so the server never needs to know the proxy's path prefix. If the page is opened without its trailing slash (`/proxy/9`), a small inline script adds it, so relative URLs resolve under the prefix.
 
+- **Tab title:** `tkt - <project.name>`, set by the server in the page it serves, so several open boards can be told apart.
 - **Top bar:**
   - Project name and a scope toggle: **Live** | **Branch: `<branch>`**.
   - **Go to ticket**, on every page: tickets whose id or title contains every word typed drop down under it (not done first, then the most recently changed); arrow keys and Enter, or a click, open one. `/` focuses it.

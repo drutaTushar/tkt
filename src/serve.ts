@@ -68,7 +68,10 @@ class App {
     this.allow = allowHosts.map((h) => h.trim().toLowerCase()).filter(Boolean);
     const html = readFileSync(ASSETS["index.html"]!.path, "utf8");
     this.csp = cspFor(html);
-    this.page = theme === "auto" ? html : html.replace(/<html\b/i, `<html data-theme="${theme}"`);
+    // The tab says which project it is: several boards are often open at once.
+    const name = t.cfg.project?.name?.trim();
+    const titled = name ? html.replace("<title>tkt</title>", `<title>tkt - ${escapeHtml(name)}</title>`) : html;
+    this.page = theme === "auto" ? titled : titled.replace(/<html\b/i, `<html data-theme="${theme}"`);
   }
 
   close() {
@@ -390,6 +393,10 @@ function themeOf(flag: string | undefined): string {
   if (!v || THEMES.includes(v)) return v || "auto";
   warn(`TKT_THEME="${process.env.TKT_THEME}" is not a theme (auto, light, dark); using auto`);
   return "auto";
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
 /** CSP for the page: its own files, plus its one inline script (by hash). */
